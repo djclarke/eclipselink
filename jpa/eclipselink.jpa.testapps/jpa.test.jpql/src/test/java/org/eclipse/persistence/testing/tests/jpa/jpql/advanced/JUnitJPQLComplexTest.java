@@ -18,6 +18,9 @@
 //       - 512386: Add constructor initialization with CONCAT test
 //     01/23/2018-2.7 Will Dazey
 //       - 530214: trim operation should not bind parameters
+//     11/28/2026-6.0 Doug Clarke
+//       - Bind java.sql.Time to the TIME query key in the query-key tests,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.testing.tests.jpa.jpql.advanced;
 
 import jakarta.persistence.EntityManager;
@@ -3675,8 +3678,10 @@ public class JUnitJPQLComplexTest extends JUnitTestCase
         EntityManager em = createEntityManager();
         // Run query to trigger code path related to Bug# 413146
         Query query = em.createQuery("Select e.startTime from Employee e where e.startTime in (:time1, :time2)");
-        query.setParameter("time1", new java.util.Date());
-        query.setParameter("time2", new java.util.Date());
+        // START_TIME is a TIME column reached through a direct query key, with no mapping to convert the
+        // argument, so bind java.sql.Time: SQL Server rejects TIME = DATETIME2 (error 402).
+        query.setParameter("time1", new java.sql.Time(System.currentTimeMillis()));
+        query.setParameter("time2", new java.sql.Time(System.currentTimeMillis()));
         query.getResultList();
         // Verify that no mapping exists for Employee.startTime - test is not valid on server
         if(!isOnServer()) {
@@ -3699,7 +3704,7 @@ public class JUnitJPQLComplexTest extends JUnitTestCase
     public void testQueryKeys() {
         EntityManager em = createEntityManager();
         Query query = em.createQuery("Select e.startTime from Employee e where e.startTime = :time");
-        query.setParameter("time", new java.util.Date());
+        query.setParameter("time", new java.sql.Time(System.currentTimeMillis())); // TIME column, see above
         query.getResultList();
         query = em.createQuery("Select boss from Employee e join e.boss boss");
         query.getResultList();
