@@ -379,6 +379,41 @@ public class MySQLPlatformTest {
         }
     }
 
+    /**
+     * Issue 3060: a locking sub-select keeps its own FOR UPDATE clause, while the top-level clause is still
+     * printed last, after LIMIT/OFFSET (bug 380101).
+     */
+    @Test
+    public void testLockingSubSelectKeepsForUpdateClause() {
+        for (boolean lockOuter : List.of(false, true)) {
+            for (boolean paged : List.of(false, true)) {
+                DatabaseSessionImpl session = mappedSession(new MySQLPlatform());
+                ExpressionBuilder sub = new ExpressionBuilder(Item.class);
+                ReportQuery subQuery = new ReportQuery(Item.class, sub);
+                subQuery.addAttribute("id");
+                subQuery.setSelectionCriteria(sub.get("id").equal(1));
+                subQuery.acquireLocks();
+                ExpressionBuilder outer = new ExpressionBuilder(Item.class);
+                ReadAllQuery query = new ReadAllQuery(Item.class, outer);
+                query.setSelectionCriteria(outer.get("id").in(subQuery));
+                if (lockOuter) {
+                    query.acquireLocks();
+                }
+                if (paged) {
+                    query.setFirstResult(1);
+                    query.setMaxRows(4);
+                }
+                query.prepareCall(session, new DatabaseRecord());
+                String sql = query.getCall().getSQLString();
+                String message = "lockOuter=" + lockOuter + ", paged=" + paged + ": " + sql;
+                Assert.assertTrue(message, sql.contains(" WHERE (t1.ID = 1) FOR UPDATE)"));
+                String tail = (paged ? ") LIMIT ? OFFSET ?" : ")") + (lockOuter ? " FOR UPDATE" : "");
+                Assert.assertTrue(message, sql.endsWith(tail));
+                Assert.assertEquals(message, lockOuter ? 2 : 1, sql.split(" FOR UPDATE", -1).length - 1);
+            }
+        }
+    }
+
     private static class CapturingMySQLPlatform extends MySQLPlatform {
         private SQLSelectStatement statement;
         private int originalFieldCount;

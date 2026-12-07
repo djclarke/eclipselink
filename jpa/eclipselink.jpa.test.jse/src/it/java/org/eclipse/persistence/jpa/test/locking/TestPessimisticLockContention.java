@@ -17,6 +17,9 @@
 //     11/30/2026-6.0 Doug Clarke
 //       - #3052: count only identified lock timeouts as a held lock, propagate any other failure of the
 //         competing update, developed with assistance from Claude Code (Anthropic).
+//     12/07/2026-6.0 Doug Clarke
+//       - #3060: run the locking sub-select check on MySQL,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.jpa.test.locking;
 
 import java.sql.SQLException;
@@ -278,12 +281,11 @@ public class TestPessimisticLockContention {
         Platform platform = getPlatform();
         // Oracle does not allow FOR UPDATE in a sub-select.
         Assume.assumeFalse("FOR UPDATE in a sub-select is not supported on " + platform, platform.isOracle());
-        // Known gaps, not covered by this test (#3060): MySQLPlatform and DB2Platform suppress FOR UPDATE for every
-        // statement (shouldPrintForUpdateClause() returns false) and append it only to the top-level query,
-        // the pattern H2Platform briefly had, so a locking sub-select loses its lock there. Derby prints the
-        // clause but does not hold the row.
+        // Known gaps, not covered by this test: DB2Platform suppresses FOR UPDATE for every statement
+        // (shouldPrintForUpdateClause() returns false) and appends it only to the top-level query, so a locking
+        // sub-select loses its lock there (#3123). Derby prints the clause but does not hold the row (#3060).
         Assume.assumeFalse("a locking sub-select does not lock on " + platform,
-                platform.isMySQL() || platform.isDB2() || platform.isDerby());
+                platform.isDB2() || platform.isDerby());
         Assert.assertTrue("a locking sub-select must lock the row it selects",
                 isTargetRowLockedBy(em -> runSubSelect(em, true)));
     }

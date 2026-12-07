@@ -26,6 +26,9 @@
 //       - 458877 : Add national character support
 //     12/05/2023: Tomas Kraus
 //       - New Jakarta Persistence 3.2 Features
+//     12/07/2026-6.0 Doug Clarke
+//       - 3060: keep FOR UPDATE on locking sub-selects, still appended after LIMIT on the top-level query,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.platform.database;
 
 import org.eclipse.persistence.exceptions.ValidationException;
@@ -703,15 +706,6 @@ public class MySQLPlatform extends DatabasePlatform {
 
     /**
      * INTERNAL:
-     * MySQL FOR UPDATE clause has to be the last
-     */
-    @Override
-    public boolean shouldPrintForUpdateClause(){
-        return false;
-    }
-
-    /**
-     * INTERNAL:
      * Used for stored procedure calls.
      */
     @Override
@@ -834,13 +828,16 @@ public class MySQLPlatform extends DatabasePlatform {
             max = statement.getQuery().getMaxRows();
         }
 
+        // MySQL requires FOR UPDATE to be the last clause of a query, after LIMIT (bug 380101), so this
+        // statement's locking clause is left out and appended at the end. Sub-selects are printed by the
+        // statement itself and keep their own locking clause in place (issue 3060).
         if (max <= 0 || !(this.shouldUseRownumFiltering())) {
-            super.printSQLSelectStatement(call, printer, statement);
+            call.setFields(statement.printSQL(printer, false));
             statement.appendForUpdateClause(printer);
             return;
         }
         statement.setUseUniqueFieldAliases(true);
-        call.setFields(statement.printSQL(printer));
+        call.setFields(statement.printSQL(printer, false));
         printer.printString(LIMIT);
         printer.printParameter(DatabaseCall.MAXROW_FIELD);
         printer.printString(OFFSET);
