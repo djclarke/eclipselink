@@ -742,6 +742,9 @@
                                 <argument>${project.build.directory}/bom-full.json</argument>
                                 <argument>--jar</argument>
                                 <argument>${project.build.directory}/${project.build.finalName}.jar</argument>
+                                <!-- for vulnerability monitoring (sbom.eclipse.org) only: not attached, so not deployed -->
+                                <argument>--monitor</argument>
+                                <argument>${project.build.directory}/${project.build.finalName}-monitoring-cyclonedx.json</argument>
                                 <argument>--claim</argument>
                                 <argument>commonj.sdo=org.eclipse.persistence:commonj.sdo</argument>
                             </arguments>

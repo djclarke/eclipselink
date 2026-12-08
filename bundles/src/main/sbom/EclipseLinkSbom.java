@@ -56,10 +56,14 @@ import jakarta.json.stream.JsonGenerator;
  * It runs as a single-file source program ({@code java -cp <jakarta.json-api>:<parsson> EclipseLinkSbom.java ...})
  * so that the build needs no extra module or plugin.
  * <pre>
- * jar --bom &lt;bom.json&gt; --full &lt;bom-full.json&gt; --jar &lt;bundle.jar&gt; [--claim &lt;package&gt;=&lt;groupId:artifactId&gt;]... [--own &lt;package&gt;]...
+ * jar --bom &lt;bom.json&gt; --full &lt;bom-full.json&gt; --jar &lt;bundle.jar&gt; [--monitor &lt;monitoring-bom.json&gt;] [--claim &lt;package&gt;=&lt;groupId:artifactId&gt;]... [--own &lt;package&gt;]...
  *     Adds the modules and third-party code embedded in the jar to bom.json (in place). Embedded modules are
  *     found from META-INF/maven/&lt;groupId&gt;/&lt;artifactId&gt;/pom.properties, third-party code from its packages,
  *     which must be claimed by a component of bom-full.json. Fails on an unclaimed third-party package.
+ *     With --monitor, also writes a monitoring SBOM: bom.json plus every other component of bom-full.json
+ *     (provided-scope dependencies, which the user supplies, and modules shipped only in the zip) with scope optional and
+ *     packaging not-in-artifact. It is meant for vulnerability
+ *     monitoring (for example sbom.eclipse.org) and is not attached to the build, so it is not distributed.
  * zip --bom &lt;bom.json&gt; --full &lt;bom-full.json&gt; --zip &lt;bundle.zip&gt; --out &lt;zip-bom.json&gt; [--main-jar &lt;bundle.jar&gt;] [--claim ...]... [--own ...]...
  *     Writes the SBOM of the zip: every jar in it, matched to a component of bom-full.json by SHA-256 hash, and
  *     the main jar, described by bom.json, with its embedded components nested in it. Fails when a jar in the
@@ -77,6 +81,7 @@ public final class EclipseLinkSbom {
 
     private static final String PACKAGING_PROPERTY = "eclipselink:packaging";
     private static final String PATH_PROPERTY = "eclipselink:path";
+    private static final String NOT_SHIPPED = "not-in-artifact";
 
     private final Map<String, String> options = new LinkedHashMap<>();
     private final Map<String, String> claims = new TreeMap<>();
@@ -102,7 +107,7 @@ public final class EclipseLinkSbom {
 
     private static void usage(String message) {
         System.err.println("EclipseLinkSbom: " + message);
-        System.err.println("usage: jar --bom <bom.json> --full <bom-full.json> --jar <bundle.jar> [--claim <package>=<groupId:artifactId>]... [--own <package>]...");
+        System.err.println("usage: jar --bom <bom.json> --full <bom-full.json> --jar <bundle.jar> [--monitor <monitoring-bom.json>] [--claim <package>=<groupId:artifactId>]... [--own <package>]...");
         System.err.println("       zip --bom <bom.json> --full <bom-full.json> --zip <bundle.zip> --out <zip-bom.json> [--main-jar <bundle.jar>] [--claim ...]... [--own ...]...");
         System.exit(2);
     }
@@ -143,7 +148,8 @@ public final class EclipseLinkSbom {
     private void jar() throws IOException {
         Path bomFile = Paths.get(option("bom"));
         JsonObject bom = read(bomFile);
-        Components full = new Components(read(Paths.get(option("full"))));
+        JsonObject fullBom = read(Paths.get(option("full")));
+        Components full = new Components(fullBom);
         Path jar = Paths.get(option("jar"));
         JsonObject root = bom.getJsonObject("metadata").getJsonObject("component");
 
@@ -156,9 +162,45 @@ public final class EclipseLinkSbom {
                 addEmbedded(embedded, full, ga, "classes embedded in " + jar.getFileName());
             }
         }
-        write(bomFile, addComponents(bom, embedded.values()));
+        JsonObject corrected = addComponents(bom, embedded.values());
+        write(bomFile, corrected);
         System.out.println("[INFO] " + bomFile.getFileName() + ": " + embedded.size()
                 + " embedded components added for " + jar.getFileName() + " " + embedded.keySet());
+        if (options.containsKey("monitor")) {
+            monitor(corrected, fullBom, Paths.get(options.get("monitor")));
+        }
+    }
+
+    /**
+     * Writes the monitoring SBOM: every component of the corrected SBOM as it is, plus every other component of the
+     * full SBOM with scope optional and packaging not-in-artifact. Checks that it holds everything the corrected one does.
+     */
+    private void monitor(JsonObject corrected, JsonObject fullBom, Path out) throws IOException {
+        List<JsonObject> others = new ArrayList<>();
+        Set<String> shippedRefs = new LinkedHashSet<>();
+        components(corrected).forEach(c -> shippedRefs.add(c.getString("bom-ref")));
+        for (JsonObject c : components(fullBom)) {
+            if (!shippedRefs.contains(c.getString("bom-ref"))) {
+                others.add(withProperties(c, Map.of(PACKAGING_PROPERTY, NOT_SHIPPED), "optional"));
+            }
+        }
+        JsonObject base = Json.createObjectBuilder(fullBom)
+                .add("metadata", corrected.getJsonObject("metadata"))
+                .add("components", array(others))
+                .add("serialNumber", "urn:uuid:" + UUID.randomUUID())
+                .build();
+        JsonObject monitoring = addComponents(base, components(corrected));
+
+        Set<String> monitoredRefs = new LinkedHashSet<>();
+        components(monitoring).forEach(c -> monitoredRefs.add(c.getString("bom-ref")));
+        for (String ref : shippedRefs) {
+            if (!monitoredRefs.contains(ref)) {
+                errors.add(out.getFileName() + " is missing " + ref + ", which " + "the distributed SBOM lists");
+            }
+        }
+        write(out, monitoring);
+        System.out.println("[INFO] " + out.getFileName() + ": " + shippedRefs.size() + " shipped and " + others.size()
+                + " not-in-artifact (optional) components, for vulnerability monitoring only");
     }
 
     private void addEmbedded(Map<String, JsonObject> embedded, Components full, String ga, String why) {
