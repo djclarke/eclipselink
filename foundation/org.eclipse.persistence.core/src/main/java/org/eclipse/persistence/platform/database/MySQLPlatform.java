@@ -28,6 +28,7 @@
 //       - New Jakarta Persistence 3.2 Features
 //     12/07/2026-6.0 Doug Clarke
 //       - 3060: keep FOR UPDATE on locking sub-selects, still appended after LIMIT on the top-level query,
+//         and left off UNION members of a locking statement (MySQL error 3569),
 //         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.platform.database;
 
@@ -39,16 +40,20 @@ import org.eclipse.persistence.internal.databaseaccess.DatasourcePlatform;
 import org.eclipse.persistence.internal.expressions.ExpressionJavaPrinter;
 import org.eclipse.persistence.internal.expressions.ExpressionSQLPrinter;
 import org.eclipse.persistence.internal.expressions.ExtractOperator;
+import org.eclipse.persistence.internal.expressions.ForUpdateClause;
 import org.eclipse.persistence.internal.expressions.FunctionExpression;
 import org.eclipse.persistence.internal.expressions.ParameterExpression;
 import org.eclipse.persistence.internal.expressions.SQLSelectStatement;
+import org.eclipse.persistence.internal.expressions.SubSelectExpression;
 import org.eclipse.persistence.internal.helper.ClassConstants;
 import org.eclipse.persistence.internal.helper.DatabaseField;
 import org.eclipse.persistence.internal.helper.DatabaseTable;
 import org.eclipse.persistence.internal.helper.Helper;
+import org.eclipse.persistence.internal.queries.StatementQueryMechanism;
 import org.eclipse.persistence.internal.sessions.AbstractRecord;
 import org.eclipse.persistence.internal.sessions.AbstractSession;
 import org.eclipse.persistence.queries.DataReadQuery;
+import org.eclipse.persistence.queries.ObjectBuildingQuery;
 import org.eclipse.persistence.queries.StoredProcedureCall;
 import org.eclipse.persistence.queries.ValueReadQuery;
 import org.eclipse.persistence.tools.schemaframework.FieldDefinition;
@@ -69,6 +74,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -823,6 +829,47 @@ public class MySQLPlatform extends DatabasePlatform {
     }
 
     private void printSQLSelectStatementWithLimits(DatabaseCall call, ExpressionSQLPrinter printer, SQLSelectStatement statement) {
+        Map<SQLSelectStatement, ForUpdateClause> suspended = suspendUnionMemberLockingClauses(statement);
+        try {
+            printLimitedSQLSelectStatement(call, printer, statement);
+        } finally {
+            suspended.forEach(SQLSelectStatement::setLockingClause);
+        }
+    }
+
+    /**
+     * MySQL rejects a table that appears in more than one locking clause (error 3569, "Table appears in multiple
+     * locking clauses"), and the locking clause appended after a UNION already covers the tables of every UNION
+     * member. While a locking statement with UNION members is printed, the members' own locking clauses are left
+     * out, so the statement prints as it did before sub-selects kept their locking clause (issue 3060).
+     */
+    private static Map<SQLSelectStatement, ForUpdateClause> suspendUnionMemberLockingClauses(SQLSelectStatement statement) {
+        if (!isLocking(statement.getLockingClause()) || !statement.hasUnionExpressions()) {
+            return Map.of();
+        }
+        Map<SQLSelectStatement, ForUpdateClause> suspended = new IdentityHashMap<>();
+        for (Expression union : statement.getUnionExpressions()) {
+            if (union instanceof FunctionExpression function) {
+                for (Expression argument : function.getChildren()) {
+                    if (argument instanceof SubSelectExpression subSelect
+                            && subSelect.getSubQuery().getQueryMechanism() instanceof StatementQueryMechanism mechanism
+                            && mechanism.getSQLStatement() instanceof SQLSelectStatement member
+                            && isLocking(member.getLockingClause())) {
+                        suspended.put(member, member.getLockingClause());
+                        member.setLockingClause(null);
+                    }
+                }
+            }
+        }
+        return suspended;
+    }
+
+    private static boolean isLocking(ForUpdateClause clause) {
+        return clause != null
+                && (clause.getLockMode() == ObjectBuildingQuery.LOCK || clause.getLockMode() == ObjectBuildingQuery.LOCK_NOWAIT);
+    }
+
+    private void printLimitedSQLSelectStatement(DatabaseCall call, ExpressionSQLPrinter printer, SQLSelectStatement statement) {
         int max = 0;
         if (statement.getQuery() != null) {
             max = statement.getQuery().getMaxRows();

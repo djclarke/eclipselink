@@ -22,6 +22,9 @@
 //     11/29/2026-6.0 Doug Clarke
 //       - printSQL(printer, boolean) lets a platform defer only this statement's locking clause,
 //         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
+//     12/08/2026-6.0 Doug Clarke
+//       - 3060: getLockingClause() so MySQLPlatform can print UNION members without their own locking clause,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.internal.expressions;
 
 import org.eclipse.persistence.descriptors.ClassDescriptor;
@@ -2139,6 +2142,14 @@ public class SQLSelectStatement extends SQLStatement {
 
     public void setLockingClause(ForUpdateClause lockingClause) {
         this.forUpdateClause = lockingClause;
+    }
+
+    /**
+     * INTERNAL:
+     * Return the locking clause of this statement, or {@code null} if it does not lock.
+     */
+    public ForUpdateClause getLockingClause() {
+        return this.forUpdateClause;
     }
 
     /**

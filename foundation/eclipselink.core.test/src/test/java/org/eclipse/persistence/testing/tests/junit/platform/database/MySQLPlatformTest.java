@@ -381,37 +381,76 @@ public class MySQLPlatformTest {
 
     /**
      * Issue 3060: a locking sub-select keeps its own FOR UPDATE clause, while the top-level clause is still
-     * printed last, after LIMIT/OFFSET (bug 380101).
+     * printed last, after LIMIT/OFFSET (bug 380101). Covers IN, EXISTS and UNION sub-selects on MySQL and
+     * MariaDB, with and without an outer lock and pagination.
      */
     @Test
     public void testLockingSubSelectKeepsForUpdateClause() {
-        for (boolean lockOuter : List.of(false, true)) {
-            for (boolean paged : List.of(false, true)) {
-                DatabaseSessionImpl session = mappedSession(new MySQLPlatform());
-                ExpressionBuilder sub = new ExpressionBuilder(Item.class);
-                ReportQuery subQuery = new ReportQuery(Item.class, sub);
-                subQuery.addAttribute("id");
-                subQuery.setSelectionCriteria(sub.get("id").equal(1));
-                subQuery.acquireLocks();
-                ExpressionBuilder outer = new ExpressionBuilder(Item.class);
-                ReadAllQuery query = new ReadAllQuery(Item.class, outer);
-                query.setSelectionCriteria(outer.get("id").in(subQuery));
-                if (lockOuter) {
-                    query.acquireLocks();
+        for (String shape : List.of("IN", "EXISTS", "UNION")) {
+            for (boolean mariaDB : List.of(false, true)) {
+                for (boolean lockOuter : List.of(false, true)) {
+                    for (boolean paged : List.of(false, true)) {
+                        MySQLPlatform platform = mariaDB ? new org.eclipse.persistence.platform.database.MariaDBPlatform()
+                                : new MySQLPlatform();
+                        String sql = lockingSubSelectSQL(mappedSession(platform), shape, lockOuter, paged);
+                        String message = shape + ", " + platform.getClass().getSimpleName() + ", lockOuter=" + lockOuter
+                                + ", paged=" + paged + ": " + sql;
+                        // MySQL rejects a table in two locking clauses (error 3569), and the clause after a
+                        // UNION already covers its members, so a locked UNION member keeps its clause only
+                        // when the statement itself does not lock.
+                        boolean memberLocked = !(shape.equals("UNION") && lockOuter);
+                        String lock = memberLocked ? " FOR UPDATE" : "";
+                        Assert.assertTrue(message, sql.contains(switch (shape) {
+                            case "IN" -> " IN (SELECT t1.ID FROM ITEM t1 WHERE (t1.ID = 1)" + lock + ")";
+                            case "EXISTS" -> " EXISTS (SELECT t1.ID FROM ITEM t1 WHERE (t1.ID = t0.ID)" + lock + ")";
+                            default -> " UNION (SELECT t1.ID FROM ITEM t1 WHERE (t1.ID = 1)" + lock + ")";
+                        }));
+                        String tail = (paged ? ") LIMIT ? OFFSET ?" : ")") + (lockOuter ? " FOR UPDATE" : "");
+                        Assert.assertTrue(message, sql.endsWith(tail));
+                        Assert.assertEquals(message, (lockOuter ? 1 : 0) + (memberLocked ? 1 : 0),
+                                sql.split(" FOR UPDATE", -1).length - 1);
+                    }
                 }
-                if (paged) {
-                    query.setFirstResult(1);
-                    query.setMaxRows(4);
-                }
-                query.prepareCall(session, new DatabaseRecord());
-                String sql = query.getCall().getSQLString();
-                String message = "lockOuter=" + lockOuter + ", paged=" + paged + ": " + sql;
-                Assert.assertTrue(message, sql.contains(" WHERE (t1.ID = 1) FOR UPDATE)"));
-                String tail = (paged ? ") LIMIT ? OFFSET ?" : ")") + (lockOuter ? " FOR UPDATE" : "");
-                Assert.assertTrue(message, sql.endsWith(tail));
-                Assert.assertEquals(message, lockOuter ? 2 : 1, sql.split(" FOR UPDATE", -1).length - 1);
             }
         }
+    }
+
+    private String lockingSubSelectSQL(DatabaseSessionImpl session, String shape, boolean lockOuter, boolean paged) {
+        ExpressionBuilder outer = new ExpressionBuilder(Item.class);
+        ExpressionBuilder sub = new ExpressionBuilder(Item.class);
+        ReportQuery subQuery = new ReportQuery(Item.class, sub);
+        subQuery.addAttribute("id");
+        subQuery.acquireLocks();
+        ReadAllQuery query;
+        switch (shape) {
+            case "IN" -> {
+                subQuery.setSelectionCriteria(sub.get("id").equal(1));
+                query = new ReadAllQuery(Item.class, outer);
+                query.setSelectionCriteria(outer.get("id").in(subQuery));
+            }
+            case "EXISTS" -> {
+                subQuery.setSelectionCriteria(sub.get("id").equal(outer.get("id")));
+                query = new ReadAllQuery(Item.class, outer);
+                query.setSelectionCriteria(outer.exists(subQuery));
+            }
+            default -> {
+                subQuery.setSelectionCriteria(sub.get("id").equal(1));
+                ReportQuery report = new ReportQuery(Item.class, outer);
+                report.addAttribute("id");
+                report.setSelectionCriteria(outer.get("id").equal(2));
+                report.union(subQuery);
+                query = report;
+            }
+        }
+        if (lockOuter) {
+            query.acquireLocks();
+        }
+        if (paged) {
+            query.setFirstResult(1);
+            query.setMaxRows(4);
+        }
+        query.prepareCall(session, new DatabaseRecord());
+        return query.getCall().getSQLString();
     }
 
     private static class CapturingMySQLPlatform extends MySQLPlatform {
