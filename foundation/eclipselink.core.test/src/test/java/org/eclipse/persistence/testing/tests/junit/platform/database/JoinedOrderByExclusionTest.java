@@ -9,6 +9,10 @@
  *
  * SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
  */
+
+// Contributors:
+//     12/12/2026: Doug Clarke
+//       - #3161: Keep hierarchy order and valid SQL when paging a to-many fetch join (developed with AI assistance)
 package org.eclipse.persistence.testing.tests.junit.platform.database;
 
 import java.io.ByteArrayInputStream;
@@ -214,6 +218,64 @@ public class JoinedOrderByExclusionTest {
         });
         Assert.assertTrue(sql, sql.contains(ORDER_BY));
         Assert.assertFalse(sql, sql.contains(JOINED_ORDERING));
+    }
+
+    @Test
+    public void testPaginationDoesNotOrderHierarchy() {
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            for (boolean siblings : List.of(false, true)) {
+                String sql = buildSql(pagination.andThen(query ->
+                        setHierarchy(query, siblings ? List.of(query.getExpressionBuilder().get("name")) : null)));
+                Assert.assertEquals(sql, siblings, sql.contains(ORDER_SIBLINGS_BY));
+                Assert.assertFalse(sql, sql.contains(ORDER_BY));
+                Assert.assertFalse("A distinct loses the order of the hierarchy: " + sql, sql.contains("DISTINCT"));
+            }
+        }
+    }
+
+    @Test
+    public void testPaginationKeepsExplicitDistinctAndOrderingOfHierarchicalQuery() {
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            String distinct = buildSql(pagination.andThen(query -> {
+                setHierarchy(query, null);
+                query.useDistinct();
+            }));
+            Assert.assertTrue(distinct, distinct.contains("DISTINCT"));
+            String ordered = buildSql(pagination.andThen(query -> {
+                setHierarchy(query, null);
+                query.addOrdering(query.getExpressionBuilder().get("id").descending());
+            }));
+            Assert.assertTrue(ordered, ordered.contains("DISTINCT"));
+            Assert.assertTrue(ordered, ordered.contains(".ID DESC"));
+        }
+    }
+
+    @Test
+    public void testPaginationDoesNotOrderFirstOperandOfSetOperation() {
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            String sql = buildSql(pagination.andThen(query -> query.union(buildOperand())));
+            Assert.assertTrue(sql, sql.contains("UNION"));
+            Assert.assertFalse(sql, sql.contains(ORDER_BY));
+        }
+    }
+
+    @Test
+    public void testPaginationOrdersOtherQueryByPrimaryKey() {
+        ((ReadAllQuery) ((OneToManyMapping) session.getDescriptor(Node.class).getMappingForAttributeName("items"))
+                .getSelectionQuery()).getOrderByExpressions().clear();
+        Assert.assertFalse(buildSql(query -> {}).contains(ORDER_BY));
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            String sql = buildSql(pagination);
+            Assert.assertTrue(sql, sql.contains("DISTINCT"));
+            Assert.assertTrue(sql, sql.matches(".*ORDER BY t\\d\\.ID\\) a .*"));
+        }
+    }
+
+    private static List<Consumer<ReadAllQuery>> paginations() {
+        return List.of(query -> query.setMaxRows(2), query -> query.setFirstResult(1), query -> {
+            query.setMaxRows(3);
+            query.setFirstResult(1);
+        });
     }
 
     @Test
