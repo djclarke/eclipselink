@@ -13,6 +13,8 @@
 
 // Contributors:
 //     Oracle - initial API and implementation from Oracle TopLink
+//     12/12/2026: Doug Clarke
+//       - #3161: Keep hierarchy order and valid SQL when paging a to-many fetch join (developed with AI assistance)
 package org.eclipse.persistence.internal.queries;
 
 import org.eclipse.persistence.descriptors.ClassDescriptor;
@@ -1158,7 +1160,10 @@ public class JoinedAttributeManager implements Cloneable, Serializable {
         }
         // If pagination is used, the first and last rows may be missing their 1-m joined rows, so reject them from the results.
         // This will cause them to build normally by executing a query.
-        if (this.isToManyJoin) {
+        if (this.isToManyJoin && isPaginated(this.baseQuery) && !isOrderedByOwner(this.baseQuery)) {
+            // The rows of one object may be apart, so any object may be missing some of its 1-m joined rows.
+            this.dataResultsByPrimaryKey.clear();
+        } else if (this.isToManyJoin) {
             if ((lastKey != null) && (this.baseQuery.getMaxRows() > 0)) {
                 this.dataResultsByPrimaryKey.remove(lastKey);
             }
@@ -1166,6 +1171,19 @@ public class JoinedAttributeManager implements Cloneable, Serializable {
                 this.dataResultsByPrimaryKey.remove(firstKey);
             }
         }
+    }
+
+    private static boolean isPaginated(ObjectBuildingQuery query) {
+        return query.getMaxRows() > 0 || query.getFirstResult() > 0;
+    }
+
+    /**
+     * Return whether a paginated query with a 1-m join keeps the joined rows of one object together. A hierarchical query
+     * and a set operation query get no primary key ordering, see {@link ReadAllQuery}.
+     */
+    private static boolean isOrderedByOwner(ObjectBuildingQuery query) {
+        return !(query instanceof ReadAllQuery readAllQuery)
+                || !(readAllQuery.hasHierarchicalExpressions() || readAllQuery.hasUnionExpressions());
     }
 
     /**
