@@ -13,6 +13,8 @@
 // Contributors:
 //     12/12/2026: Doug Clarke
 //       - #3161: Keep hierarchy order and valid SQL when paging a to-many fetch join (developed with AI assistance)
+//     12/14/2026: Doug Clarke
+//       - #3162, #3147: Read a to-many fetch join apart from a hierarchical or paginated query (developed with AI assistance)
 package org.eclipse.persistence.testing.tests.junit.platform.database;
 
 import java.io.ByteArrayInputStream;
@@ -245,8 +247,8 @@ public class JoinedOrderByExclusionTest {
                 setHierarchy(query, null);
                 query.addOrdering(query.getExpressionBuilder().get("id").descending());
             }));
-            Assert.assertTrue(ordered, ordered.contains("DISTINCT"));
-            Assert.assertTrue(ordered, ordered.contains(".ID DESC"));
+            Assert.assertFalse("The join is left out, so it needs no distinct: " + ordered, ordered.contains("DISTINCT"));
+            Assert.assertTrue(ordered, ordered.contains("ID DESC"));
         }
     }
 
@@ -269,6 +271,61 @@ public class JoinedOrderByExclusionTest {
             Assert.assertTrue(sql, sql.contains("DISTINCT"));
             Assert.assertTrue(sql, sql.matches(".*ORDER BY t\\d\\.ID\\) a .*"));
         }
+    }
+
+    @Test
+    public void testPaginationLeavesJoinOutOfHierarchy() {
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            String sql = buildSql(pagination.andThen(query -> setHierarchy(query, null)));
+            Assert.assertFalse(sql, sql.contains("HIERARCHY_ITEM"));
+        }
+        // Without pagination the join stays.
+        Assert.assertTrue(buildSql(query -> setHierarchy(query, null)).contains("HIERARCHY_ITEM"));
+    }
+
+    @Test
+    public void testPaginationLeavesMappedJoinOut() {
+        createSession(true);
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            ReadAllQuery query = new ReadAllQuery(Node.class);
+            pagination.accept(query);
+            String sql = prepare(query);
+            Assert.assertFalse(sql, sql.contains("HIERARCHY_ITEM"));
+            Assert.assertTrue("The pages stay ordered: " + sql, sql.contains(ORDER_BY));
+        }
+        Assert.assertTrue(prepare(new ReadAllQuery(Node.class)).contains("HIERARCHY_ITEM"));
+    }
+
+    @Test
+    public void testPaginationKeepsJoinUsedByCondition() {
+        for (Consumer<ReadAllQuery> pagination : paginations()) {
+            ReadAllQuery query = new ReadAllQuery(Node.class);
+            Expression items = query.getExpressionBuilder().anyOf("items");
+            query.addJoinedAttribute(items);
+            query.setSelectionCriteria(items.get("title").equal("a"));
+            setHierarchy(query, null);
+            pagination.accept(query);
+            String sql = prepare(query);
+            Assert.assertFalse(sql, sql.contains("EXISTS"));
+            Assert.assertTrue(sql, sql.contains("HIERARCHY_ITEM"));
+        }
+    }
+
+    @Test
+    public void testInnerJoinLeftOutOfHierarchySelectsSameObjects() {
+        ReadAllQuery query = new ReadAllQuery(Node.class);
+        query.addJoinedAttribute(query.getExpressionBuilder().anyOf("items"));
+        setHierarchy(query, null);
+        query.setMaxRows(2);
+        String sql = prepare(query);
+        Assert.assertTrue(sql, sql.matches(".* START WITH .* AND EXISTS \\(.* CONNECT BY .* AND EXISTS \\(.*"));
+        Assert.assertFalse("A condition in the where clause would keep the objects below: " + sql,
+                sql.matches(".* WHERE EXISTS .* START WITH .*"));
+    }
+
+    private String prepare(ReadAllQuery query) {
+        query.prepareCall(session, new DatabaseRecord());
+        return query.getSQLString();
     }
 
     private static List<Consumer<ReadAllQuery>> paginations() {
