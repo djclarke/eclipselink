@@ -26,6 +26,7 @@ import jakarta.persistence.criteria.CriteriaBuilder.SimpleCase;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.ParameterExpression;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 
 import org.eclipse.persistence.expressions.ExpressionOperator;
@@ -247,8 +248,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // Test disabled because it makes use of currently unsupported CriteriaBuilder API calls.
-    @Ignore
+    // EXPERIMENT: un-ignored, SimpleCase.when(Expression, Expression) exists since Jakarta Persistence 3.2
     public void testQuery_Criteria_Case_Parameters_1() {
         if (emf == null)
             return;
@@ -273,12 +273,12 @@ public class TestQueryCase {
 
             // Currently unsupported by the JPA API
             // https://github.com/eclipse-ee4j/jpa-api/issues/315
-//            Expression<Object> selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1))
-//                .when(checkParam1, resultParam1)
-//                .when(checkParam2, resultParam2)
-//                .otherwise(resultParam3);
-//            Predicate pred = cb.equal(root.get(EntityTbl01_.itemString1), selectCase);
-//            cquery.where(pred);
+            Expression<Object> selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1))
+                .when(checkParam1, resultParam1)
+                .when(checkParam2, resultParam2)
+                .otherwise(resultParam3);
+            Predicate pred = cb.equal(root.get(EntityTbl01_.itemString1), selectCase);
+            cquery.where(pred);
 
             TypedQuery<EntityTbl01> query = em.createQuery(cquery);
             query.setParameter(checkParam1, 1000);
@@ -305,12 +305,12 @@ public class TestQueryCase {
 
             // Currently unsupported by the JPA API
             // https://github.com/eclipse-ee4j/jpa-api/issues/315
-//            selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1))
-//                .when(checkParam1, resultParam1)
-//                .when(checkParam2, resultParam2)
-//                .otherwise(resultParam3);
-//            pred = cb.equal(root.get(EntityTbl01_.itemString1), selectCase);
-//            cquery.where(pred);
+            selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1))
+                .when(checkParam1, resultParam1)
+                .when(checkParam2, resultParam2)
+                .otherwise(resultParam3);
+            pred = cb.equal(root.get(EntityTbl01_.itemString1), selectCase);
+            cquery.where(pred);
 
             query = em.createQuery(cquery);
             query.setParameter(checkParam1, 1);
@@ -791,9 +791,9 @@ public class TestQueryCase {
 
             // Currently unsupported by the JPA API
             // https://github.com/eclipse-ee4j/jpa-api/issues/315
-//            SimpleCase<String, String> selectCase = cb.selectCase(root.get(EntityTbl01_.itemString2));
-//            selectCase.when(checkParam1, resultParam1)
-//                .otherwise(resultParam2);
+            SimpleCase<String, String> selectCase = cb.selectCase(root.get(EntityTbl01_.itemString2));
+            selectCase.when(checkParam1, resultParam1)
+                .otherwise(resultParam2);
 
             Expression<Long> selectCase2 = cb.<Long>selectCase()
                 .when(cb.equal(root.get(EntityTbl01_.itemString3), checkParam2), resultParam3)
@@ -805,7 +805,7 @@ public class TestQueryCase {
 
             cquery.select(cb.construct(Dto01.class, 
                     root.get(EntityTbl01_.itemString1),
-//                    selectCase,
+                    selectCase,
                     cb.sum(selectCase2),
                     cb.sum(selectCase3)));
 
@@ -952,8 +952,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // Test disabled because it makes use of currently unsupported CriteriaBuilder API calls.
-    @Ignore
+    // EXPERIMENT: un-ignored, SimpleCase.when(Expression, Expression) exists since Jakarta Persistence 3.2
     public void testQuery_Criteria_Case_Parameters_4() {
         if (emf == null)
             return;
@@ -975,12 +974,12 @@ public class TestQueryCase {
 
             // Currently unsupported by the JPA API
             // https://github.com/eclipse-ee4j/jpa-api/issues/315
-//            SimpleCase<String, Integer> selectCase = cb.selectCase(root.get(EntityTbl01_.itemString2));
-//            selectCase.when(checkParam1, resultParam1)
-//                .when(checkParam2, resultParam2)
-//                .otherwise(resultParam3);
-//
-//            cquery.select(selectCase);
+            SimpleCase<String, Integer> selectCase = cb.selectCase(root.get(EntityTbl01_.itemString2));
+            selectCase.when(checkParam1, resultParam1)
+                .when(checkParam2, resultParam2)
+                .otherwise(resultParam3);
+
+            cquery.select(selectCase);
 
             TypedQuery<Number> query = em.createQuery(cquery);
             query.setParameter(checkParam1, "A");
@@ -1110,8 +1109,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // Test disabled because it makes use of currently unsupported CriteriaBuilder API calls.
-    @Ignore
+    // EXPERIMENT: un-ignored, SimpleCase.when(Expression, Expression) exists since Jakarta Persistence 3.2
     public void testQuery_Criteria_Case_Parameters_5() {
         if (emf == null)
             return;
@@ -1131,11 +1129,11 @@ public class TestQueryCase {
 
             // Currently unsupported by the JPA API
             // https://github.com/eclipse-ee4j/jpa-api/issues/315
-//            SimpleCase<Integer, Boolean> selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1));
-//            selectCase.when(checkParam1, resultParam1)
-//                .otherwise(resultParam2);
-//
-//            cquery.select(selectCase);
+            SimpleCase<Integer, Boolean> selectCase = cb.selectCase(root.get(EntityTbl01_.itemInteger1));
+            selectCase.when(checkParam1, resultParam1)
+                .otherwise(resultParam2);
+
+            cquery.select(selectCase);
             cquery.orderBy(cb.asc(root.get(EntityTbl01_.itemInteger1)));
 
             TypedQuery<Boolean> query = em.createQuery(cquery);
