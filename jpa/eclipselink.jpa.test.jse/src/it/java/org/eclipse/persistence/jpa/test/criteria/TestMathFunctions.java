@@ -445,7 +445,7 @@ public class TestMathFunctions {
     @Test
     public void testPower2MethodWithZeroBase() {
         // org.apache.derby.client.am.SqlException: The resulting value is outside the range for the data type DOUBLE.
-        Assume.assumeFalse(emf.unwrap(Session.class).getPlatform().isDerby());
+        // EXPERIMENT: Derby un-skipped
         try (final EntityManager em = emf.createEntityManager()) {
             Double result = callPower(em, 2, 0, "longValue");
             Assert.assertEquals(
@@ -484,7 +484,7 @@ public class TestMathFunctions {
     @Test
     public void testPower2MethodWithNegativeLongBase() {
         // org.apache.derby.client.am.SqlException: The resulting value is outside the range for the data type DOUBLE.
-        Assume.assumeFalse(emf.unwrap(Session.class).getPlatform().isDerby());
+        // EXPERIMENT: Derby un-skipped
         try (final EntityManager em = emf.createEntityManager()) {
             Double result = callPower(em, 2, 4, "longValue");
             Assert.assertEquals(
@@ -496,7 +496,7 @@ public class TestMathFunctions {
     @Test
     public void testPower2MethodWithNegativeDoubleBase() {
         // org.apache.derby.client.am.SqlException: The resulting value is outside the range for the data type DOUBLE.
-        Assume.assumeFalse(emf.unwrap(Session.class).getPlatform().isDerby());
+        // EXPERIMENT: Derby un-skipped
         try (final EntityManager em = emf.createEntityManager()) {
             Double result = callPower(em, 2, 4, "doubleValue");
             // Oracle DB result is less accurate
@@ -512,7 +512,7 @@ public class TestMathFunctions {
     @Test
     public void testPower3MethodWithNegativeLongBase() {
         // org.apache.derby.client.am.SqlException: The resulting value is outside the range for the data type DOUBLE.
-        Assume.assumeFalse(emf.unwrap(Session.class).getPlatform().isDerby());
+        // EXPERIMENT: Derby un-skipped
         try (final EntityManager em = emf.createEntityManager()) {
             Double result = callPower(em, 3, 4, "longValue");
             assertEquals(Double.valueOf(Math.pow(NUMBER[4].getLongValue(), 3)), result);
@@ -523,7 +523,7 @@ public class TestMathFunctions {
     @Test
     public void testPower3MethodWithNegativeDoubleBase() {
         // org.apache.derby.client.am.SqlException: The resulting value is outside the range for the data type DOUBLE.
-        Assume.assumeFalse(emf.unwrap(Session.class).getPlatform().isDerby());
+        // EXPERIMENT: Derby un-skipped
         try (final EntityManager em = emf.createEntityManager()) {
             Double result = callPower(em, 3, 4, "doubleValue");
             // Oracle DB result is less accurate

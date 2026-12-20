@@ -44,7 +44,7 @@ public class TestNullParameterTypeInference {
         DatabasePlatform platform = emf.unwrap(EntityManagerFactoryImpl.class)
                 .getDatabaseSession()
                 .getPlatform();
-        Assume.assumeTrue("PostgreSQL only", platform.isPostgreSQL());
+        // EXPERIMENT: run on every platform
 
         //this pass
         runQuery("""

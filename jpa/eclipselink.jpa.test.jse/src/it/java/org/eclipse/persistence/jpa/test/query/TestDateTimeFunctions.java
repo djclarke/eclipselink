@@ -551,7 +551,7 @@ public class TestDateTimeFunctions {
         DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
 
         // Derby does not support SECOND fractions
-        Assume.assumeFalse(platform.isDerby());
+        // EXPERIMENT: Derby un-skipped
 
         final EntityManager em = emf.createEntityManager();
         try {
@@ -757,7 +757,7 @@ public class TestDateTimeFunctions {
         DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
 
         // Derby does not support SECOND fractions
-        Assume.assumeFalse(platform.isDerby());
+        // EXPERIMENT: Derby un-skipped
 
         // DB2 does not support SECOND fractions for the LocalTime mapped to TIME type
         // See issue 2555
@@ -824,7 +824,7 @@ public class TestDateTimeFunctions {
     @Test
     public void testH2ExtractDateFromDateTimeInWhereClause() {
         DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
-        Assume.assumeTrue("H2-specific regression test", platform.isH2());
+        // EXPERIMENT: run on every platform
 
         final EntityManager em = emf.createEntityManager();
         try {
@@ -860,7 +860,7 @@ public class TestDateTimeFunctions {
     @Test
     public void testH2ExtractTimeFromDateTimeInWhereClause() {
         DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
-        Assume.assumeTrue("H2-specific regression test", platform.isH2());
+        // EXPERIMENT: run on every platform
 
         final EntityManager em = emf.createEntityManager();
         try {
@@ -891,7 +891,7 @@ public class TestDateTimeFunctions {
     @Test
     public void testH2ExtractTimePreservesFractionInWhereClause() {
         DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
-        Assume.assumeTrue("H2-specific regression test", platform.isH2());
+        // EXPERIMENT: run on every platform
 
         final EntityManager em = emf.createEntityManager();
         try {

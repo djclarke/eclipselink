@@ -646,8 +646,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // This test is disabled because it fails with a Constructor type issue
-    @Ignore
+    // EXPERIMENT: un-ignored (was: fails with a Constructor type issue)
     public void testQuery_Criteria_Case_Literals_3() {
         if (emf == null)
             return;
@@ -704,8 +703,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // This test is disabled because it fails with a Constructor type issue
-    @Ignore
+    // EXPERIMENT: un-ignored (was: fails with a Constructor type issue)
     public void testQuery_JPQL_Case_Parameters_3() {
         if (emf == null)
             return;
@@ -768,8 +766,7 @@ public class TestQueryCase {
     }
 
     @Test
-    // This test is disabled because it fails with a Constructor type issue
-    @Ignore
+    // EXPERIMENT: un-ignored (was: fails with a Constructor type issue)
     public void testQuery_Criteria_Case_Parameters_3() {
         if (emf == null)
             return;

@@ -130,7 +130,7 @@ public class TestIdentityGeneration {
             return;
 
         DatabasePlatform platform = getPlatform(emf);
-        Assume.assumeTrue(platform.supportsReturnGeneratedKeys());
+        Assume.assumeTrue(platform.supportsReturnGeneratedKeys() || platform.isPostgreSQL()); // EXPERIMENT: PostgreSQL added
 
         createNonJPAObjects(emf);
 
@@ -194,6 +194,8 @@ public class TestIdentityGeneration {
                 em.createNativeQuery("CREATE TABLE COFFEE_AUDIT (AUDIT_ID BIGINT AUTO_INCREMENT NOT NULL, COFFEE_ID BIGINT NOT NULL, NAME VARCHAR(255), PRICE DOUBLE, PRIMARY KEY (AUDIT_ID))").executeUpdate();
             } else if(platform.isSQLServer()) {
                 em.createNativeQuery("CREATE TABLE COFFEE_AUDIT (AUDIT_ID NUMERIC(19) IDENTITY NOT NULL, COFFEE_ID NUMERIC(19) NOT NULL, NAME VARCHAR(255) NULL, PRICE FLOAT(32) NULL, PRIMARY KEY (AUDIT_ID))").executeUpdate();
+            } else if (platform.isPostgreSQL()) {
+                em.createNativeQuery("CREATE TABLE COFFEE_AUDIT (AUDIT_ID BIGSERIAL NOT NULL, COFFEE_ID BIGINT NOT NULL, NAME VARCHAR(255), PRICE FLOAT, PRIMARY KEY (AUDIT_ID))").executeUpdate();
             } else if (platform.isDB2() || platform.isDerby()) {
                 em.createNativeQuery("CREATE TABLE COFFEE_AUDIT (AUDIT_ID BIGINT GENERATED ALWAYS AS IDENTITY NOT NULL, COFFEE_ID BIGINT NOT NULL, NAME VARCHAR(255), PRICE FLOAT, PRIMARY KEY (AUDIT_ID))").executeUpdate();
             } else {
@@ -218,6 +220,9 @@ public class TestIdentityGeneration {
                 em.createNativeQuery("CREATE TRIGGER coffeetrigger on COFFEE AFTER INSERT as BEGIN SET NOCOUNT ON; INSERT INTO COFFEE_AUDIT( COFFEE_ID, NAME, PRICE ) SELECT i.ID, i.NAME, i.PRICE FROM inserted i END").executeUpdate();
             } else if (platform.isDB2()) {
                 em.createNativeQuery("CREATE TRIGGER coffeetrigger AFTER INSERT ON COFFEE REFERENCING NEW_TABLE AS NEW_COFFEE FOR EACH STATEMENT MODE DB2SQL BEGIN ATOMIC INSERT INTO COFFEE_AUDIT( COFFEE_ID, NAME, PRICE ) SELECT i.ID, i.NAME, i.PRICE FROM NEW_COFFEE i; END").executeUpdate();
+            } else if (platform.isPostgreSQL()) {
+                em.createNativeQuery("CREATE OR REPLACE FUNCTION coffee_audit_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO COFFEE_AUDIT(COFFEE_ID, NAME, PRICE) VALUES (NEW.ID, NEW.NAME, NEW.PRICE); RETURN NEW; END $$").executeUpdate();
+                em.createNativeQuery("CREATE TRIGGER coffeetrigger AFTER INSERT ON COFFEE FOR EACH ROW EXECUTE FUNCTION coffee_audit_fn()").executeUpdate();
             } else if (platform.isDerby()) {
                 em.createNativeQuery("CREATE TRIGGER coffeetrigger AFTER INSERT ON COFFEE REFERENCING NEW_TABLE AS NEW_COFFEE FOR EACH STATEMENT MODE DB2SQL INSERT INTO COFFEE_AUDIT( COFFEE_ID, NAME, PRICE ) SELECT i.ID, i.NAME, i.PRICE FROM NEW_COFFEE i").executeUpdate();
             } else {

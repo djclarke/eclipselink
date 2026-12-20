@@ -231,7 +231,7 @@ public class TestPessimisticLocking {
     public void testAggregateResultPessimisticForceIncrement() {
         Platform platform = getPlatform();
         // ORA-01786: FOR UPDATE of this query expression is not allowed
-        Assume.assumeFalse("Platform " + platform + " is not supported for this test", platform.isDerby() || platform.isOracle() || platform.isPostgreSQL() || platform.isH2());
+        Assume.assumeFalse("Platform " + platform + " is not supported for this test", platform.isOracle());
 
         EntityManager em = emf.createEntityManager();
         try {

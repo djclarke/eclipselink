@@ -237,7 +237,7 @@ public class TestMappedFetchJoinPagination {
     /** The joined rows are locked too, so the joins stay in the statement. */
     @Test
     public void testPessimisticLock() {
-        Assume.assumeTrue(emf.unwrap(JpaEntityManagerFactory.class).getServerSession().getPlatform().isMySQL());
+        Assume.assumeFalse(emf.unwrap(JpaEntityManagerFactory.class).getServerSession().getPlatform().isOracle());
         try (EntityManager em = emf.createEntityManager()) {
             em.getTransaction().begin();
             em.createQuery(JPQL, JoinFetchParent.class).setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(3).getResultList();

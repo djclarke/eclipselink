@@ -52,13 +52,15 @@ public class TestEntityAgentQueryTimeouts {
     private EntityManagerFactory emf;
     private boolean supported;
     private boolean postgresql;
+    private boolean mysql;
 
     @Before
     public void prepareRows() {
         try (EntityAgent agent = emf.createEntityAgent()) {
             String product = agent.callWithConnection((Connection connection) -> connection.getMetaData().getDatabaseProductName());
             postgresql = "PostgreSQL".equals(product);
-            supported = postgresql || "H2".equals(product);
+            mysql = "MySQL".equals(product);
+            supported = postgresql || mysql || "H2".equals(product);
             assumeTrue("Requires the owned H2 or PostgreSQL cancellation/lock fixture", supported);
         }
         clearRows();
@@ -90,6 +92,7 @@ public class TestEntityAgentQueryTimeouts {
     private TypedQuery<?> delayedQuery(EntityAgent agent) {
         return (postgresql
                 ? agent.createNativeQuery("select 1 from pg_sleep(5)", Integer.class)
+                : mysql ? agent.createNativeQuery("select sleep(5)", Integer.class)
                 : agent.createNativeQuery("select sum(sin(X)) from system_range(1, 100000000)", Double.class))
                 .setTimeout(1000);
     }
@@ -164,7 +167,7 @@ public class TestEntityAgentQueryTimeouts {
             contender.getTransaction().begin();
             contender.runWithConnection((Connection connection) -> {
                 try (var statement = connection.createStatement()) {
-                    statement.execute(postgresql ? "SET LOCAL lock_timeout='200ms'" : "SET LOCK_TIMEOUT 200");
+                    statement.execute(postgresql ? "SET LOCAL lock_timeout='200ms'" : mysql ? "SET SESSION innodb_lock_wait_timeout=1" : "SET LOCK_TIMEOUT 200");
                 }
             });
             Runnable change = () -> contender.runWithConnection((Connection connection) -> {
@@ -178,7 +181,7 @@ public class TestEntityAgentQueryTimeouts {
                 while (cause != null && !(cause instanceof SQLException)) cause = cause.getCause();
                 assertNotNull("A competing row lock must fail in JDBC", cause);
                 SQLException database = (SQLException) cause;
-                assertTrue("Expected lock timeout", postgresql ? "55P03".equals(database.getSQLState()) : database.getErrorCode() == 50200);
+                assertTrue("Expected lock timeout", postgresql ? "55P03".equals(database.getSQLState()) : mysql ? database.getErrorCode() == 1205 : database.getErrorCode() == 50200);
             } else {
                 change.run();
             }
