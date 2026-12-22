@@ -23,6 +23,12 @@
 //       - 3127: honor eclipselink.jdbc.force-bind-parameters,
 //       - 3159: identity columns on H2 2.x,
 //         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
+//     12/03/2026-5.0 Doug Clarke
+//       - 2776: map the Jakarta Persistence portable CAST targets to database types without truncating STRING,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
+//     12/06/2026-5.0 Doug Clarke
+//       - 2776: CAST a character value to STRING too, as STRING holds any value,
+//         developed with assistance from Claude Code (Anthropic), per the Eclipse Foundation generative AI policy.
 package org.eclipse.persistence.platform.database;
 
 import org.eclipse.persistence.exceptions.ValidationException;
@@ -52,6 +58,7 @@ import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class H2Platform extends DatabasePlatform {
@@ -402,5 +409,31 @@ public class H2Platform extends DatabasePlatform {
 
     private static ExpressionOperator h2ExtractOperator() {
         return new H2ExtractOperator();
+    }
+
+    /**
+     * INTERNAL:
+     * An H2 {@code VARCHAR} without a length holds the longest character string H2 allows,
+     * so {@code STRING} is printed as {@code VARCHAR} and no value is truncated.
+     */
+    @Override
+    public String getJPQLCastType(String type) {
+        if (type == null) {
+            return null;
+        }
+        return switch (type.toUpperCase(Locale.ROOT)) {
+            case "STRING" -> "VARCHAR";
+            default -> super.getJPQLCastType(type);
+        };
+    }
+
+    /**
+     * INTERNAL:
+     * An unsized H2 {@code VARCHAR} holds a {@code CLOB} value too, and casting it
+     * keeps the whole value, so a character value cast to {@code STRING} is cast too.
+     */
+    @Override
+    public boolean isJPQLCastToStringUnbounded() {
+        return true;
     }
 }
