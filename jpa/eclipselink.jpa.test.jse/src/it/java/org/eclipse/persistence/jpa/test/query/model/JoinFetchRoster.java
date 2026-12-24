@@ -48,7 +48,7 @@ import org.eclipse.persistence.annotations.JoinFetchType;
  * may be shared by rosters.
  */
 @Entity
-@Table(name = "JF_ROSTER")
+@Table(name = "JF_NEST_ROSTER")
 public class JoinFetchRoster {
 
     @Id
@@ -67,14 +67,14 @@ public class JoinFetchRoster {
     private List<Member> sorted = new ArrayList<>();
 
     @ManyToMany
-    @JoinTable(name = "JF_ROSTER_MENTOR", joinColumns = @JoinColumn(name = "ROSTER_ID"),
+    @JoinTable(name = "JF_NEST_MENTOR", joinColumns = @JoinColumn(name = "ROSTER_ID"),
             inverseJoinColumns = @JoinColumn(name = "MEMBER_ID"))
     @OrderColumn(name = "MENTOR_POS")
     @JoinFetch(JoinFetchType.OUTER)
     private List<Member> mentors = new ArrayList<>();
 
     @ManyToMany
-    @JoinTable(name = "JF_ROSTER_GUEST", joinColumns = @JoinColumn(name = "ROSTER_ID"),
+    @JoinTable(name = "JF_NEST_GUEST", joinColumns = @JoinColumn(name = "ROSTER_ID"),
             inverseJoinColumns = @JoinColumn(name = "MEMBER_ID"))
     @JoinFetch(JoinFetchType.OUTER)
     private List<Member> guests = new ArrayList<>();
@@ -86,7 +86,7 @@ public class JoinFetchRoster {
     private Map<String, Member> byName = new HashMap<>();
 
     @OneToOne
-    @JoinTable(name = "JF_ROSTER_CAPTAIN", joinColumns = @JoinColumn(name = "ROSTER_ID"),
+    @JoinTable(name = "JF_NEST_CAPTAIN", joinColumns = @JoinColumn(name = "ROSTER_ID"),
             inverseJoinColumns = @JoinColumn(name = "MEMBER_ID"))
     @JoinFetch(JoinFetchType.OUTER)
     private Member captain;
@@ -131,7 +131,7 @@ public class JoinFetchRoster {
     }
 
     @Entity
-    @Table(name = "JF_ROSTER_MEMBER")
+    @Table(name = "JF_NEST_MEMBER")
     public static class Member {
 
         @Id
@@ -140,7 +140,7 @@ public class JoinFetchRoster {
         private String name;
 
         @ElementCollection
-        @CollectionTable(name = "JF_ROSTER_ALIAS", joinColumns = @JoinColumn(name = "MEMBER_ID"))
+        @CollectionTable(name = "JF_NEST_ALIAS", joinColumns = @JoinColumn(name = "MEMBER_ID"))
         @Column(name = "ALIAS_TEXT")
         @JoinFetch(JoinFetchType.OUTER)
         private Set<String> aliases = new HashSet<>();
@@ -177,7 +177,7 @@ public class JoinFetchRoster {
     }
 
     @Entity
-    @Table(name = "JF_ROSTER_BADGE")
+    @Table(name = "JF_NEST_BADGE")
     public static class Badge {
 
         @Id
