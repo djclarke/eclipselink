@@ -293,7 +293,7 @@ jobs:
         if: steps.test.outcome == 'failure'
         run: echo "::warning title=${{ matrix.leg }}::Tests failed in a job that is allowed to fail. See the Test step and the test counts in the Result job."
       # A setting in a pom that replaced -Djvm would make the job pass on JDK 21 without anyone noticing.
-      - name: Check that the tests ran on JDK ${{ matrix.test_jdk }}
+      - name: Check the test JVM's Java version (JDK 17 jobs)
         if: matrix.test_jdk && !cancelled()
         env:
           TEST_JDK: ${{ matrix.test_jdk }}
