@@ -17,9 +17,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -29,6 +31,7 @@ import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import jakarta.persistence.CacheRetrieveMode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityAgent;
@@ -49,14 +52,17 @@ import org.eclipse.persistence.annotations.ReplicationPartitioning;
 import org.eclipse.persistence.annotations.ReturnInsert;
 import org.eclipse.persistence.descriptors.ClassDescriptor;
 import org.eclipse.persistence.descriptors.DescriptorCustomizer;
+import org.eclipse.persistence.descriptors.RelationalDescriptor;
 import org.eclipse.persistence.descriptors.partitioning.HashPartitioningPolicy;
 import org.eclipse.persistence.descriptors.partitioning.PartitioningPolicy;
 import org.eclipse.persistence.descriptors.partitioning.PinnedPartitioningPolicy;
 import org.eclipse.persistence.descriptors.partitioning.RangePartition;
 import org.eclipse.persistence.descriptors.partitioning.RangePartitioningPolicy;
+import org.eclipse.persistence.descriptors.partitioning.ReplicationPartitioningPolicy;
 import org.eclipse.persistence.descriptors.partitioning.RoundRobinPartitioningPolicy;
 import org.eclipse.persistence.descriptors.partitioning.ValuePartitioningPolicy;
 import org.eclipse.persistence.history.HistoryPolicy;
+import org.eclipse.persistence.internal.databaseaccess.DatabaseCall;
 import org.eclipse.persistence.internal.expressions.SQLInsertStatement;
 import org.eclipse.persistence.internal.helper.DatabaseTable;
 import org.eclipse.persistence.internal.jpa.EntityManagerFactoryImpl;
@@ -64,13 +70,20 @@ import org.eclipse.persistence.jpa.test.framework.DDLGen;
 import org.eclipse.persistence.jpa.test.framework.Emf;
 import org.eclipse.persistence.jpa.test.framework.EmfRunner;
 import org.eclipse.persistence.jpa.test.framework.Property;
+import org.eclipse.persistence.logging.SessionLog;
 import org.eclipse.persistence.platform.database.DatabasePlatform;
 import org.eclipse.persistence.queries.InsertObjectQuery;
+import org.eclipse.persistence.sequencing.NativeSequence;
 import org.eclipse.persistence.sessions.Connector;
+import org.eclipse.persistence.sessions.DatabaseSession;
 import org.eclipse.persistence.sessions.DatabaseLogin;
 import org.eclipse.persistence.sessions.DatasourceLogin;
+import org.eclipse.persistence.sessions.Project;
 import org.eclipse.persistence.sessions.Session;
 import org.eclipse.persistence.sessions.SessionCustomizer;
+import org.eclipse.persistence.sessions.SessionEvent;
+import org.eclipse.persistence.sessions.SessionEventAdapter;
+import org.eclipse.persistence.sessions.UnitOfWork;
 import org.eclipse.persistence.sessions.server.ConnectionPool;
 import org.eclipse.persistence.sessions.server.ServerSession;
 import org.junit.Assume;
@@ -108,7 +121,7 @@ public class TestIdentityGeneratedKey {
     @Emf(name = "generatedKeyPostgres", createTables = DDLGen.NONE, classes = {Schema.class, Returning.class})
     private EntityManagerFactory postgresEmf;
 
-    @Emf(name = "generatedKeyExisting", createTables = DDLGen.NONE, classes = {Existing.class, NonAscii.class, Backticks.class, QuoteInName.class, DoubledBacktick.class})
+    @Emf(name = "generatedKeyExisting", createTables = DDLGen.NONE, classes = {Existing.class, NonAscii.class, Backticks.class, QuoteInName.class, DoubledBacktick.class, Star.class})
     private EntityManagerFactory existingEmf;
 
     @Emf(name = "generatedKeyExistingUnbound", createTables = DDLGen.NONE, classes = {Existing.class},
@@ -128,7 +141,7 @@ public class TestIdentityGeneratedKey {
             @Property(name = "eclipselink.jdbc.exclusive-connection.mode", value = "Always")})
     private EntityManagerFactory mappedEmf;
 
-    @Emf(name = "generatedKeyReplicated", createTables = DDLGen.NONE, classes = {Replicated.class, Placed.class}, properties = {
+    @Emf(name = "generatedKeyReplicated", createTables = DDLGen.NONE, classes = {Replicated.class, ReplicatedReversed.class, Placed.class}, properties = {
             @Property(name = "eclipselink.jdbc.cache-statements", value = "true"),
             @Property(name = "eclipselink.session.customizer", value = "org.eclipse.persistence.jpa.test.sequence.TestIdentityGeneratedKey$SecondPool")})
     private EntityManagerFactory replicatedEmf;
@@ -198,6 +211,7 @@ public class TestIdentityGeneratedKey {
     private EntityManagerFactory historyBatchEmf;
 
     private static final List<PreparedStatement> INSERTS = new CopyOnWriteArrayList<>();
+    private static final List<ResultSet> KEYS = new CopyOnWriteArrayList<>();
 
     @Test
     public void testDelimitedMixedCaseNames() {
@@ -463,6 +477,181 @@ public class TestIdentityGeneratedKey {
         execute("DROP TABLE key_second.KEY_REPLICATED");
         dropTables("KEY_REPLICATED");
         assertSentinelKept("key_second");
+    }
+
+    /**
+     * The default pool is second in the policy. The entity has the id of its row in the default pool, which is
+     * where a read goes. That pool has an unrelated row with the id of the row in the other pool.
+     */
+    @Test
+    public void testReplicationWithDefaultPoolSecond() {
+        assumePostgreSQL();
+        dropTables("KEY_REPLICATED_2");
+        createSentinel("key_second");
+        execute("DROP TABLE IF EXISTS key_second.KEY_REPLICATED_2");
+        execute("CREATE TABLE KEY_REPLICATED_2 (NAME VARCHAR(255), " + idColumn(1) + ")");
+        execute("CREATE TABLE key_second.KEY_REPLICATED_2 (NAME VARCHAR(255), " + idColumn(1000) + ")");
+        execute("INSERT INTO KEY_REPLICATED_2 (ID, NAME) VALUES (1000, 'unrelated'), (1001, 'unrelated')");
+        for (int i = 0; i < 2; i++) {
+            ReplicatedReversed entity = new ReplicatedReversed();
+            entity.name = "row" + i;
+            inTransaction(replicatedEmf, em -> em.persist(entity));
+            assertEquals(List.of(1L + i), nativeList("SELECT ID FROM KEY_REPLICATED_2 WHERE NAME = '" + entity.name + "'"));
+            assertEquals(List.of(1000L + i), nativeList("SELECT ID FROM key_second.KEY_REPLICATED_2 WHERE NAME = '"
+                    + entity.name + "'"));
+            assertEquals(Long.valueOf(1L + i), entity.id);
+            try (EntityManager em = replicatedEmf.createEntityManager()) {
+                ReplicatedReversed found = em.find(ReplicatedReversed.class, entity.id,
+                        Map.of("jakarta.persistence.cache.retrieveMode", CacheRetrieveMode.BYPASS));
+                assertEquals(entity.name, found.name);
+            }
+        }
+        execute("DROP TABLE key_second.KEY_REPLICATED_2");
+        dropTables("KEY_REPLICATED_2");
+        assertSentinelKept("key_second");
+    }
+
+    /**
+     * A descriptor built in code gives the id column with its quotes, so the field is not marked as delimited.
+     * The driver gets the name without the quotes, in its case. A column with the name in upper case has a default.
+     */
+    @Test
+    public void testQuotedNameInCodedDescriptor() {
+        DatabasePlatform platform = platform(emf);
+        Assume.assumeTrue("Tests H2 and PostgreSQL", platform.isH2() || platform.isPostgreSQL());
+        for (boolean cached : new boolean[] {false, true}) {
+            for (String column : new String[] {"\"My_Id\"", "\"My\"\"Id\""}) {
+                dropTables("KEY_CODED");
+                execute("CREATE TABLE KEY_CODED (MY_ID BIGINT DEFAULT 7, NAME VARCHAR(255), " + column
+                        + " BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH 500) NOT NULL PRIMARY KEY)");
+                DatabaseSession session = codedSession(column, cached);
+                try {
+                    for (int i = 0; i < 2; i++) {
+                        Coded entity = new Coded("name" + i);
+                        UnitOfWork uow = session.acquireUnitOfWork();
+                        uow.registerNewObject(entity);
+                        uow.commit();
+                        assertEquals(column + ", cached " + cached, Long.valueOf(500L + i), entity.id);
+                        assertEquals(List.of(entity.name), nativeList("SELECT NAME FROM KEY_CODED WHERE " + column + " = " + entity.id));
+                    }
+                } finally {
+                    session.logout();
+                }
+            }
+        }
+        dropTables("KEY_CODED");
+    }
+
+    /**
+     * A listener fails after the INSERT. The transaction rolls back, and the statement and its generated keys are
+     * closed: the query never got to read them. Without the failure they are closed once, by the query.
+     */
+    @Test
+    public void testListenerFailsAfterInsert() throws Exception {
+        DatabasePlatform platform = platform(emf);
+        Assume.assumeFalse("Oracle uses a sequence object", platform.isOracle());
+        dropTables("KEY_CODED");
+        execute("CREATE TABLE KEY_CODED (NAME VARCHAR(255), " + idColumn(500) + ")");
+        for (boolean cached : new boolean[] {false, true}) {
+            DatabaseSession session = codedSession("ID", cached);
+            boolean[] fail = {false};
+            session.getEventManager().addListener(new SessionEventAdapter() {
+                @Override
+                public void postExecuteCall(SessionEvent event) {
+                    if (fail[0] && event.getCall() instanceof DatabaseCall call && call.getSQLString().startsWith("INSERT")) {
+                        throw new IllegalStateException("listener failed");
+                    }
+                }
+            });
+            try {
+                boolean[] steps = {false, true, false};
+                for (int step = 0; step < steps.length; step++) {
+                    boolean failing = steps[step];
+                    INSERTS.clear();
+                    KEYS.clear();
+                    fail[0] = failing;
+                    Coded entity = new Coded("listener" + step + cached);
+                    UnitOfWork uow = session.acquireUnitOfWork();
+                    uow.registerNewObject(entity);
+                    RuntimeException failure = null;
+                    try {
+                        uow.commit();
+                    } catch (RuntimeException e) {
+                        failure = e;
+                    }
+                    String label = "failing " + failing + ", cached " + cached;
+                    if (failing) {
+                        assertNotNull(label, failure);
+                        Throwable cause = failure;
+                        while (cause != null && !"listener failed".equals(cause.getMessage())) {
+                            cause = cause.getCause();
+                        }
+                        assertNotNull(label + ": " + failure, cause);
+                        assertEquals(label, 0L, number("SELECT COUNT(*) FROM KEY_CODED WHERE NAME = '" + entity.name + "'"));
+                    } else {
+                        if (failure != null) {
+                            throw failure;
+                        }
+                        assertEquals(label, 1L, number("SELECT COUNT(*) FROM KEY_CODED WHERE NAME = '" + entity.name + "'"));
+                    }
+                    if (!cached) {
+                        assertFalse(label, INSERTS.isEmpty());
+                        for (PreparedStatement insert : INSERTS) {
+                            assertTrue(label + ": an INSERT statement was left open", insert.isClosed());
+                        }
+                    }
+                    if (platform.supportsReturnGeneratedKeys()) {
+                        assertFalse(label, KEYS.isEmpty());
+                    }
+                    for (ResultSet keys : KEYS) {
+                        assertTrue(label + ": generated keys were left open", keys.isClosed());
+                    }
+                }
+            } finally {
+                session.logout();
+            }
+        }
+        dropTables("KEY_CODED");
+    }
+
+    /**
+     * The PostgreSQL driver takes a requested name that starts with * for RETURNING *, and returns the whole row.
+     * The first column has a default.
+     */
+    @Test
+    public void testIdColumnStartingWithStar() {
+        DatabasePlatform platform = platform(emf);
+        Assume.assumeTrue("Tests H2 and PostgreSQL", platform.isH2() || platform.isPostgreSQL());
+        dropTables("KEY_STAR");
+        execute("CREATE TABLE KEY_STAR (CODE BIGINT DEFAULT 7, NAME VARCHAR(255), "
+                + "\"*Id\" BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH 500) NOT NULL PRIMARY KEY)");
+        Star entity = new Star("first");
+        inTransaction(existingEmf, em -> em.persist(entity));
+        assertEquals(Long.valueOf(500), entity.id);
+        persistAndFind(existingEmf, Star.class, Star::new, e -> e.id, e -> e.name);
+        dropTables("KEY_STAR");
+    }
+
+    /** A session with one descriptor built in code, for KEY_CODED, with an IDENTITY id in the given column. */
+    private DatabaseSession codedSession(String idColumn, boolean cached) {
+        DatabaseLogin login = (DatabaseLogin) emf.unwrap(EntityManagerFactoryImpl.class).getDatabaseSession().getLogin().clone();
+        login.setConnector(RecordInserts.record(Connector.class, (Connector) login.getConnector().clone()));
+        login.setShouldCacheAllStatements(cached);
+        login.addSequence(new NativeSequence("KEY_CODED_SEQ", 1, true));
+        RelationalDescriptor descriptor = new RelationalDescriptor();
+        descriptor.setJavaClass(Coded.class);
+        descriptor.setTableName("KEY_CODED");
+        descriptor.addPrimaryKeyFieldName(idColumn);
+        descriptor.addDirectMapping("id", idColumn);
+        descriptor.addDirectMapping("name", "NAME");
+        descriptor.setSequenceNumberFieldName(idColumn);
+        descriptor.setSequenceNumberName("KEY_CODED_SEQ");
+        Project project = new Project(login);
+        project.addDescriptor(descriptor);
+        DatabaseSession session = project.createDatabaseSession();
+        session.setLogLevel(SessionLog.WARNING);
+        session.login();
+        return session;
     }
 
     /** The tests use fixed schema names. A table that something else keeps there, and its row, must survive them. */
@@ -1278,6 +1467,60 @@ public class TestIdentityGeneratedKey {
         }
     }
 
+    @Entity(name = "KeyReplicatedReversed")
+    @Table(name = "KEY_REPLICATED_2")
+    @Customizer(TestIdentityGeneratedKey.SecondPoolFirst.class)
+    public static class ReplicatedReversed {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        Long id;
+
+        String name;
+
+        public ReplicatedReversed() {
+        }
+    }
+
+    @Entity(name = "KeyStar")
+    @Table(name = "KEY_STAR")
+    public static class Star {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        @Column(name = "\"*Id\"")
+        Long id;
+
+        String name;
+
+        public Star() {
+        }
+
+        Star(String name) {
+            this.name = name;
+        }
+    }
+
+    /** Replicates to the second pool first, and then to the default pool. */
+    public static class SecondPoolFirst implements DescriptorCustomizer {
+        @Override
+        public void customize(ClassDescriptor descriptor) {
+            descriptor.setPartitioningPolicy(new ReplicationPartitioningPolicy("second", "default"));
+        }
+    }
+
+    /** Mapped in code, see codedSession. */
+    public static class Coded {
+        Long id;
+
+        String name;
+
+        public Coded() {
+        }
+
+        Coded(String name) {
+            this.name = name;
+        }
+    }
+
     @Entity(name = "KeyPlaced")
     @Table(name = "KEY_PLACED")
     public static class Placed {
@@ -1669,11 +1912,24 @@ public class TestIdentityGeneratedKey {
             return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, (proxy, method, args) -> {
                 Object result = invoke(method, target, args);
                 if (method.getName().equals("prepareStatement") && ((String) args[0]).startsWith("INSERT")) {
-                    INSERTS.add((PreparedStatement) result);
+                    PreparedStatement insert = recordKeys((PreparedStatement) result);
+                    INSERTS.add(insert);
+                    return insert;
                 }
                 return result instanceof Connection connection && method.getName().equals("connect")
                         ? record(Connection.class, connection) : result;
             }));
+        }
+
+        private static PreparedStatement recordKeys(PreparedStatement target) {
+            return (PreparedStatement) Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                    new Class<?>[] {PreparedStatement.class}, (proxy, method, args) -> {
+                Object result = invoke(method, target, args);
+                if (method.getName().equals("getGeneratedKeys")) {
+                    KEYS.add((ResultSet) result);
+                }
+                return result;
+            });
         }
 
         private static Object invoke(Method method, Object target, Object[] args) throws Throwable {

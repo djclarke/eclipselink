@@ -97,6 +97,10 @@ public class H2Platform extends DatabasePlatform {
         if (field.shouldUseDelimiters()) {
             return name.replace("\"\"", "\"");
         }
+        String quoted = unquotedName(name);
+        if (quoted != null) {
+            return quoted;
+        }
         if (name.length() > 2 && name.startsWith("[") && name.endsWith("]")) {
             return name.substring(1, name.length() - 1);
         }

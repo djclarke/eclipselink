@@ -57,6 +57,7 @@ import org.eclipse.persistence.tools.profiler.QueryMonitor;
 
 import java.io.Serializable;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.Collection;
 import java.util.Iterator;
@@ -903,8 +904,9 @@ public abstract class DatabaseQueryMechanism implements Cloneable, Serializable 
         boolean exceptionOccured = false;
         ResultSet resultSet = call.getGeneratedKeys();
         try {
-            if(resultSet.next()) {
-                sequenceValue = resultSet.getObject(1);
+            int column = generatedKeyColumn(resultSet, call.getGeneratedKeyColumnName());
+            if (column > 0 && resultSet.next()) {
+                sequenceValue = resultSet.getObject(column);
             }
 
             if(sequenceValue != null) {
@@ -949,6 +951,29 @@ public abstract class DatabaseQueryMechanism implements Cloneable, Serializable 
         if(sequenceValue == null) {
             updateObjectAndRowWithSequenceNumber();
         }
+    }
+
+    /**
+     * The column of the generated keys that holds the requested column: the first one, unless the driver returned
+     * more columns than were asked for. The PostgreSQL driver returns the whole row for a name that starts with
+     * {@code *}. Then the column with the requested name, or 0 if there is none and the value has to be read
+     * another way.
+     */
+    private static int generatedKeyColumn(ResultSet resultSet, String name) throws SQLException {
+        if (name == null) {
+            return 1;
+        }
+        ResultSetMetaData metaData = resultSet.getMetaData();
+        int count = metaData.getColumnCount();
+        if (count <= 1) {
+            return count;
+        }
+        for (int column = 1; column <= count; column++) {
+            if (name.equals(metaData.getColumnLabel(column)) || name.equals(metaData.getColumnName(column))) {
+                return column;
+            }
+        }
+        return 0;
     }
 
     /**

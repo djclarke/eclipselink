@@ -444,6 +444,10 @@ public class PostgreSQLPlatform extends DatabasePlatform {
             // the driver doubles a quote inside the name again
             return field.getName().replace("\"\"", "\"");
         }
+        String quoted = DatabasePlatform.unquotedName(field.getName());
+        if (quoted != null) {
+            return quoted;
+        }
         // PostgreSQL lowers only A to Z in a name without quotes, unless the database has a single-byte encoding
         StringBuilder name = new StringBuilder(field.getName());
         for (int i = 0; i < name.length(); i++) {

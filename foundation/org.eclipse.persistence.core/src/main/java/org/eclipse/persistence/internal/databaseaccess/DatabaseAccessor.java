@@ -1710,6 +1710,7 @@ public class DatabaseAccessor extends DatasourceAccessor {
             throws SQLException {
         DatabaseField field = generatedKeyField(call);
         String name = field == null ? null : session.getPlatform().getGeneratedKeyColumnName(field, connection);
+        call.setGeneratedKeyColumnName(name);
         return name == null ? null : new String[] {name};
     }
 
@@ -1738,16 +1739,22 @@ public class DatabaseAccessor extends DatasourceAccessor {
 
     /**
      * INTERNAL:
-     * Close the generated keys of an executed call and release its statement.
+     * Close the generated keys of an executed call and release its statement. A second call does nothing.
      */
     public void releaseGeneratedKeys(DatabaseCall call, AbstractSession session) {
+        ResultSet keys = call.getGeneratedKeys();
+        Statement statement = call.getStatement();
+        call.setGeneratedKeys(null);
+        call.setStatement(null);
         try {
             try {
-                if (call.getGeneratedKeys() != null) {
-                    call.getGeneratedKeys().close();
+                if (keys != null) {
+                    keys.close();
                 }
             } finally {
-                releaseStatement(call.getStatement(), call.getSQLString(), call, session);
+                if (statement != null) {
+                    releaseStatement(statement, call.getSQLString(), call, session);
+                }
             }
         } catch (SQLException exception) {
             throw DatabaseException.sqlException(exception, call, this, session, false);

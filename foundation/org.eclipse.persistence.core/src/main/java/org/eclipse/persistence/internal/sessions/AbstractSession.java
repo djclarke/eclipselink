@@ -127,6 +127,7 @@ import org.eclipse.persistence.sessions.coordination.CommandManager;
 import org.eclipse.persistence.sessions.coordination.CommandProcessor;
 import org.eclipse.persistence.sessions.coordination.MetadataRefreshListener;
 import org.eclipse.persistence.sessions.serializers.Serializer;
+import org.eclipse.persistence.sessions.server.ServerSession;
 
 import java.io.Serializable;
 import java.io.StringWriter;
@@ -2106,14 +2107,14 @@ public abstract class AbstractSession extends CoreAbstractSession<ClassDescripto
                 result = query.getAccessor().executeCall(call, translationRow, this);
             } else {
                 RuntimeException exception = null;
-                Accessor firstAccessor = query.getAccessor();
+                Accessor keyAccessor = generatedKeysAccessor(call, query.getAccessors());
                 // Replication or partitioning may require execution on multiple connections.
                 for (Accessor accessor : query.getAccessors()) {
                     Object object = null;
                     try {
-                        if (accessor != firstAccessor && call instanceof DatabaseCall databaseCall
+                        if (accessor != keyAccessor && call instanceof DatabaseCall databaseCall
                                 && databaseCall.shouldReturnGeneratedKeys()) {
-                            // The object gets the key from the first connection. The call holds the open statement
+                            // The object gets the key from one connection only. The call holds the open statement
                             // and keys of that connection, so execute a copy.
                             DatabaseCall copy = (DatabaseCall) databaseCall.clone();
                             accessor.executeCall(copy, translationRow, this);
@@ -2161,18 +2162,53 @@ public abstract class AbstractSession extends CoreAbstractSession<ClassDescripto
                     }
                 }
                 if (exception != null) {
-                    if (result instanceof DatabaseCall databaseCall && databaseCall.shouldReturnGeneratedKeys()) {
-                        ((DatabaseAccessor) firstAccessor).releaseGeneratedKeys(databaseCall, this);
-                    }
+                    releaseGeneratedKeys(result);
                     throw exception;
                 }
             }
         } finally {
             if (this.eventManager != null) {
-                this.eventManager.postExecuteCall(call, result);
+                try {
+                    this.eventManager.postExecuteCall(call, result);
+                } catch (RuntimeException failed) {
+                    // The query never reads the generated keys, so close them and release their statement here.
+                    try {
+                        releaseGeneratedKeys(result);
+                    } catch (RuntimeException ignore) {
+                        // keep the listener's exception
+                    }
+                    throw failed;
+                }
             }
         }
         return result;
+    }
+
+    /**
+     * The connection whose generated keys a call returns when it runs on several connections. A read of the new
+     * object goes to the default connection pool, so take the key from that pool when the call runs there, and
+     * from the first connection otherwise.
+     */
+    private static Accessor generatedKeysAccessor(Call call, Collection<Accessor> accessors) {
+        Accessor first = accessors.iterator().next();
+        if (call instanceof DatabaseCall databaseCall && databaseCall.shouldReturnGeneratedKeys()) {
+            for (Accessor accessor : accessors) {
+                if (accessor.getPool() != null && ServerSession.DEFAULT_POOL.equals(accessor.getPool().getName())) {
+                    return accessor;
+                }
+            }
+        }
+        return first;
+    }
+
+    /**
+     * Close the generated keys of an executed call that the query will not read, and release its statement.
+     */
+    private void releaseGeneratedKeys(Object result) {
+        if (result instanceof DatabaseCall databaseCall && databaseCall.shouldReturnGeneratedKeys()
+                && databaseCall.getGeneratedKeysAccessor() != null) {
+            databaseCall.getGeneratedKeysAccessor().releaseGeneratedKeys(databaseCall, this);
+        }
     }
 
     /**

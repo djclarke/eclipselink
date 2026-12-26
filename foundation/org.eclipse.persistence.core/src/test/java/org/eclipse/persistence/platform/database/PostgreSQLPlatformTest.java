@@ -74,6 +74,12 @@ class PostgreSQLPlatformTest {
         assertEquals("id", platform.getGeneratedKeyColumnName(new DatabaseField("COFFEE.ID"), null));
         // only A to Z are lowered
         assertEquals("\u00dcber_id", platform.getGeneratedKeyColumnName(new DatabaseField("COFFEE.\u00dcBER_ID"), null));
+        // a descriptor built in code can keep the double quotes in the name; they keep the case
+        assertEquals("My_Id", platform.getGeneratedKeyColumnName(new DatabaseField("\"My_Id\""), null));
+        assertEquals("My_Id", platform.getGeneratedKeyColumnName(new DatabaseField("COFFEE.\"My_Id\""), null));
+        assertEquals("My\"Id", platform.getGeneratedKeyColumnName(new DatabaseField("\"My\"\"Id\""), null));
+        // too short to be in quotes
+        assertEquals("\"\"", platform.getGeneratedKeyColumnName(new DatabaseField("\"\""), null));
 
         DatabaseField delimited = new DatabaseField("Id");
         delimited.setUseDelimiters(true);

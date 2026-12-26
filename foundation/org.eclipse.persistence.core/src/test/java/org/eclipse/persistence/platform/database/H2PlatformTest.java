@@ -76,6 +76,10 @@ public class H2PlatformTest {
         assertEquals("My\"Id", platform.getGeneratedKeyColumnName(new DatabaseField("[My\"Id]"), connection));
         // too short to be in quotes
         assertEquals("``", platform.getGeneratedKeyColumnName(new DatabaseField("``"), connection));
+        // a descriptor built in code can keep the double quotes in the name; they keep the case
+        assertEquals("My_Id", platform.getGeneratedKeyColumnName(new DatabaseField("\"My_Id\""), connection));
+        assertEquals("My\"Id", platform.getGeneratedKeyColumnName(new DatabaseField("\"My\"\"Id\""), connection));
+        assertEquals("*Id", platform.getGeneratedKeyColumnName(new DatabaseField("\"*Id\""), connection));
         DatabaseField delimited = new DatabaseField("Id");
         delimited.setUseDelimiters(true);
         assertEquals("Id", platform.getGeneratedKeyColumnName(delimited, connection));

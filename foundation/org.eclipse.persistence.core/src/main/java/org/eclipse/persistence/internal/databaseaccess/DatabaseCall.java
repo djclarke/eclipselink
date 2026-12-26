@@ -108,6 +108,9 @@ public abstract class DatabaseCall extends DatasourceCall {
     // The accessor that has the open statement of the generated keys
     private transient DatabaseAccessor generatedKeysAccessor;
 
+    // The column the generated keys were requested for, or null if the driver chose it
+    private transient String generatedKeyColumnName;
+
     // The call may specify that its parameters should be bound.
     protected Boolean usesBinding;
 
@@ -963,6 +966,18 @@ public abstract class DatabaseCall extends DatasourceCall {
 
     public void setGeneratedKeysAccessor(DatabaseAccessor generatedKeysAccessor) {
         this.generatedKeysAccessor = generatedKeysAccessor;
+    }
+
+    /**
+     * The name of the column the generated keys were requested for, as the driver got it, or null if the driver
+     * chose the columns.
+     */
+    public String getGeneratedKeyColumnName() {
+        return this.generatedKeyColumnName;
+    }
+
+    public void setGeneratedKeyColumnName(String generatedKeyColumnName) {
+        this.generatedKeyColumnName = generatedKeyColumnName;
     }
 
     /**
