@@ -11,7 +11,7 @@
 
 | Version | Branch | Java | Latest on Maven Central |
 |---------|--------|------|-------------------------|
-| 6.0.x (in development) | `master` | 21+ (tested on 21; JDK 25 jobs not yet required) | [![Maven Central](https://img.shields.io/maven-central/v/org.eclipse.persistence/eclipselink.svg?versionPrefix=6.0&label=Maven%20Central)](https://central.sonatype.com/artifact/org.eclipse.persistence/eclipselink/versions) |
+| 6.0.x (in development) | `master` | 21+ (tested on 21 and 25) | [![Maven Central](https://img.shields.io/maven-central/v/org.eclipse.persistence/eclipselink.svg?versionPrefix=6.0&label=Maven%20Central)](https://central.sonatype.com/artifact/org.eclipse.persistence/eclipselink/versions) |
 | 5.0.x | `5.0` | 17+ (tested on 17, 21 and 25) | [![Maven Central](https://img.shields.io/maven-central/v/org.eclipse.persistence/eclipselink.svg?versionPrefix=5.0&label=Maven%20Central)](https://central.sonatype.com/artifact/org.eclipse.persistence/eclipselink/versions) |
 | 4.0.x | `4.0` | 11+ (tested on 17) | [![Maven Central](https://img.shields.io/maven-central/v/org.eclipse.persistence/eclipselink.svg?versionPrefix=4.0&label=Maven%20Central)](https://central.sonatype.com/artifact/org.eclipse.persistence/eclipselink/versions) |
 | 3.0.x | `3.0` | 8+ (tested on 11) | [![Maven Central](https://img.shields.io/maven-central/v/org.eclipse.persistence/eclipselink.svg?versionPrefix=3.0&label=Maven%20Central)](https://central.sonatype.com/artifact/org.eclipse.persistence/eclipselink/versions) |
