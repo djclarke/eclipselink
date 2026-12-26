@@ -54,6 +54,7 @@ import org.eclipse.persistence.internal.databaseaccess.DatasourceCall;
 import org.eclipse.persistence.internal.databaseaccess.DatasourcePlatform;
 import org.eclipse.persistence.internal.expressions.CollectionExpression;
 import org.eclipse.persistence.internal.expressions.ConstantExpression;
+import org.eclipse.persistence.internal.expressions.DateConstantExpression;
 import org.eclipse.persistence.internal.expressions.ExpressionJavaPrinter;
 import org.eclipse.persistence.internal.expressions.ExpressionSQLPrinter;
 import org.eclipse.persistence.internal.expressions.ExtractOperator;
@@ -61,6 +62,7 @@ import org.eclipse.persistence.internal.expressions.FunctionExpression;
 import org.eclipse.persistence.internal.expressions.LiteralExpression;
 import org.eclipse.persistence.internal.expressions.ParameterExpression;
 import org.eclipse.persistence.internal.expressions.SQLSelectStatement;
+import org.eclipse.persistence.internal.expressions.SubSelectExpression;
 import org.eclipse.persistence.internal.helper.ClassConstants;
 import org.eclipse.persistence.internal.helper.DatabaseField;
 import org.eclipse.persistence.internal.helper.DatabaseTable;
@@ -94,10 +96,12 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
+import java.time.temporal.Temporal;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -775,7 +779,9 @@ public class MySQLPlatform extends DatabasePlatform {
 
         @Override
         public void printDuo(Expression first, Expression second, ExpressionSQLPrinter printer) {
-            if (getSelector() == ExpressionOperator.In || getSelector() == ExpressionOperator.NotIn) {
+            if (hasSubqueryValue(first, printer) || hasSubqueryValue(second, printer)) {
+                super.printDuo(first, second, printer);
+            } else if (getSelector() == ExpressionOperator.In || getSelector() == ExpressionOperator.NotIn) {
                 if (second instanceof CollectionExpression list && list.getValue() instanceof Collection<?> values
                         && !values.isEmpty() && (isExtractTime(first) || values.stream().anyMatch(TimeComparisonOperator::isExtractTime))) {
                     printIn(first, values, printer);
@@ -791,7 +797,8 @@ public class MySQLPlatform extends DatabasePlatform {
 
         @Override
         public void printCollection(List<Expression> items, ExpressionSQLPrinter printer) {
-            if (items.stream().anyMatch(TimeComparisonOperator::isExtractTime)) {
+            if (items.stream().anyMatch(TimeComparisonOperator::isExtractTime)
+                    && items.stream().noneMatch(item -> hasSubqueryValue(item, printer))) {
                 super.printCollection(items.stream().map(item -> asTime(item, printer)).toList(), printer);
             } else {
                 super.printCollection(items, printer);
@@ -799,21 +806,15 @@ public class MySQLPlatform extends DatabasePlatform {
         }
 
         private void printIn(Expression first, Collection<?> values, ExpressionSQLPrinter printer) {
-            printTimeCast(first, printer);
+            cast(first, printer).printSQL(printer);
             printer.printString(getDatabaseStrings()[0]);
             String separator = "(";
             for (Object value : values) {
                 printer.printString(separator);
-                printTimeCast(value instanceof Expression item ? item : new ConstantExpression(value, first), printer);
+                cast(value instanceof Expression item ? item : new ConstantExpression(value, first), printer).printSQL(printer);
                 separator = ", ";
             }
             printer.printString(")");
-        }
-
-        private static void printTimeCast(Expression value, ExpressionSQLPrinter printer) {
-            printer.printString("CAST(");
-            withFraction((Expression) operand(value), printer).printSQL(printer);
-            printer.printString(timeType(printer));
         }
 
         private static String timeType(ExpressionSQLPrinter printer) {
@@ -834,33 +835,121 @@ public class MySQLPlatform extends DatabasePlatform {
                     && "TIME".equalsIgnoreCase(part.getValue());
         }
 
-        // TIME(?) without a precision loses the fraction of a parameter in a MariaDB server-side prepared statement
+        // MariaDB finds wrong rows if only one end of BETWEEN is converted, so this includes COALESCE(?, ?)
         private static Expression asTime(Expression expression, ExpressionSQLPrinter printer) {
+            return hasValue(expression) && !isExtractTime(expression) ? cast(expression, printer) : expression;
+        }
+
+        // TIME(?) without a precision loses the fraction of a parameter in a MariaDB server-side prepared statement
+        private static Expression cast(Expression expression, ExpressionSQLPrinter printer) {
             Expression value = (Expression) operand(expression);
-            if (!value.isValueExpression()) {
-                return expression;
-            }
+            // MySQL 8.0 returns NULL for CAST(NULLIF('10:00:00', '11:00:00') AS TIME)
+            boolean nullIf = value instanceof FunctionExpression function && function.getOperator().getSelector() == ExpressionOperator.NullIf;
             ExpressionOperator cast = new ExpressionOperator();
             cast.setType(ExpressionOperator.FunctionOperator);
-            cast.printsAs(List.of("CAST(", timeType(printer)));
+            cast.printsAs(nullIf ? List.of("CAST(COALESCE(", ")" + timeType(printer)) : List.of("CAST(", timeType(printer)));
             cast.bePrefix();
             cast.setNodeClass(FunctionExpression.class);
             return cast.expressionFor(withFraction(value, printer));
         }
 
         private static Expression withFraction(Expression value, ExpressionSQLPrinter printer) {
+            return printsWholeSeconds(printer) ? withFraction(value) : value;
+        }
+
+        private static boolean printsWholeSeconds(ExpressionSQLPrinter printer) {
             MySQLPlatform platform = (MySQLPlatform) printer.getPlatform();
-            if (platform.usesNativeSQL() && platform.supportsFractionalTime()) {
-                if (value instanceof ParameterExpression parameter && parameter.getField() != null) {
-                    return new TimeParameter(parameter);
-                }
-                if (value instanceof ConstantExpression constant && constant.getValue() != null) {
-                    Object time = constant.getLocalBase() == null ? constant.getValue()
-                            : constant.getLocalBase().getFieldValue(constant.getValue(), constant.getSession());
-                    return time == null ? value : new TimeParameter(time, constant.canBind());
+            return platform.usesNativeSQL() && platform.supportsFractionalTime();
+        }
+
+        private static Expression withFraction(Expression value) {
+            if (value instanceof ParameterExpression parameter && parameter.getField() != null) {
+                return new TimeParameter(parameter);
+            }
+            // The value of a JDBC literal, {t '10:00:00'}, is SQL and not data
+            if (value instanceof ConstantExpression constant && !(value instanceof DateConstantExpression)
+                    && constant.getValue() != null) {
+                Object time = constant.getLocalBase() == null ? constant.getValue()
+                        : constant.getLocalBase().getFieldValue(constant.getValue(), constant.getSession());
+                return isDateTime(time) ? new TimeParameter(time, constant.canBind()) : value;
+            }
+            return value instanceof FunctionExpression function ? withFraction(function) : value;
+        }
+
+        /**
+         * Copies the function with the values it can return, such as those of COALESCE or after THEN. The conditions
+         * of CASE stay the same, because they can compare a value with a column of whole seconds.
+         */
+        private static Expression withFraction(FunctionExpression function) {
+            if (function.getOperator().isComparisonOperator()) {
+                return function;
+            }
+            List<Expression> arguments = function.getChildren();
+            List<Expression> results = new ArrayList<>(arguments);
+            Map<Expression, Expression> sameArguments = new IdentityHashMap<>();
+            boolean changed = false;
+            for (int i = 0; i < arguments.size(); i++) {
+                Expression argument = arguments.get(i);
+                sameArguments.put(argument, argument);
+                if (isResult(function, i)) {
+                    results.set(i, withFraction(argument));
+                    changed |= results.get(i) != argument;
                 }
             }
-            return value;
+            if (!changed) {
+                return function;
+            }
+            // Only the function itself is copied. An argument can be both a condition and a result, so set them by position.
+            FunctionExpression copy = (FunctionExpression) function.copiedVersionFrom(sameArguments);
+            for (int i = 0; i < results.size(); i++) {
+                copy.getChildren().set(i, results.get(i));
+            }
+            return copy;
+        }
+
+        private static boolean isResult(FunctionExpression function, int index) {
+            return switch (function.getOperator().getSelector()) {
+                case ExpressionOperator.Case -> index == function.getChildren().size() - 1 || index > 0 && index % 2 == 0;
+                case ExpressionOperator.CaseCondition -> index == function.getChildren().size() - 1 || index % 2 == 1;
+                default -> true;
+            };
+        }
+
+        private static boolean isDateTime(Object value) {
+            return value instanceof java.util.Date || value instanceof Calendar || value instanceof Temporal;
+        }
+
+        private static boolean hasValue(Expression expression) {
+            return expression != null && (expression.isParameterExpression() || expression.isConstantExpression()
+                    || expression instanceof FunctionExpression function && !isQuantifier(function)
+                            && function.getChildren().stream().anyMatch(TimeComparisonOperator::hasValue)
+                    || subqueryHasValue(expression));
+        }
+
+        // ALL (SELECT ...) is only valid after the comparison operator, so it can't be converted
+        private static boolean isQuantifier(FunctionExpression function) {
+            return switch (function.getOperator().getSelector()) {
+                case ExpressionOperator.All, ExpressionOperator.Any, ExpressionOperator.Some -> true;
+                default -> false;
+            };
+        }
+
+        private static boolean subqueryHasValue(Expression expression) {
+            return expression instanceof SubSelectExpression subquery && subquery.getSubQuery() != null
+                    && subquery.getSubQuery().getItems().stream().anyMatch(item -> hasValue(item.getAttributeExpression()));
+        }
+
+        // A subquery prints its own values, in whole seconds. If they were converted, they could be equal to another row.
+        private static boolean hasSubqueryValue(Object expression, ExpressionSQLPrinter printer) {
+            if (!printsWholeSeconds(printer)) {
+                return false;
+            }
+            if (expression instanceof CollectionExpression list && list.getValue() instanceof Collection<?> values) {
+                return values.stream().anyMatch(value -> hasSubqueryValue(value, printer));
+            }
+            return expression instanceof FunctionExpression function
+                    ? function.getChildren().stream().anyMatch(child -> hasSubqueryValue(child, printer))
+                    : expression instanceof Expression subquery && subqueryHasValue(subquery);
         }
     }
 

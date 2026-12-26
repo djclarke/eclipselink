@@ -30,6 +30,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Query;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -96,6 +97,8 @@ public class TestExtractTimeComparison {
             LocalTime.of(23, 59, 59, 999999000)
     };
 
+    private static final LocalTime OTHER_TIME = LocalTime.of(11, 0);
+
     private static final String TIME = "EXTRACT(TIME FROM e.datetimeValue)";
 
     @Before
@@ -138,18 +141,118 @@ public class TestExtractTimeComparison {
 
     /** Without the fraction, the DELETE would remove the row of the whole second. */
     @Test
-    public void testDeleteWithNativeLiteral() {
-        try (EntityManager em = nativeEmf.createEntityManager()) {
-            em.getTransaction().begin();
-            try {
-                assertEquals(1, em.createQuery("DELETE FROM DateTimeQueryEntity e WHERE " + TIME + " = :t")
-                        .setParameter("t", TIMES[3]).executeUpdate());
-                assertEquals(List.of(0, 1, 2, 4),
-                        em.createQuery("SELECT e.id FROM DateTimeQueryEntity e ORDER BY e.id", Integer.class).getResultList());
-            } finally {
-                em.getTransaction().rollback();
+    public void testDelete() {
+        Map<String, List<Integer>> remaining = new LinkedHashMap<>();
+        remaining.put(TIME + " = :t", List.of(0, 1, 2, 4));
+        remaining.put(TIME + " IN (COALESCE(:t, :u), :u)", List.of(0, 1, 2, 4));
+        remaining.put("COALESCE(:t, :u) IN (" + TIME + ", :u)", List.of(0, 1, 2, 4));
+        remaining.put(TIME + " IN (CASE WHEN e.id >= 0 THEN :t ELSE :u END, :u)", List.of(0, 1, 2, 4));
+        remaining.put(TIME + " BETWEEN COALESCE(:t, :u) AND :t", List.of(0, 1, 2, 4));
+        remaining.put(TIME + " > {t '14:30:24'}", List.of(0, 1));
+        List<String> wrong = new ArrayList<>();
+        factories().forEach((name, factory) -> remaining.forEach((condition, expected) -> {
+            String result;
+            try (EntityManager em = factory.createEntityManager()) {
+                em.getTransaction().begin();
+                try {
+                    Query delete = em.createQuery("DELETE FROM DateTimeQueryEntity e WHERE " + condition);
+                    delete.getParameters().forEach(parameter ->
+                            delete.setParameter(parameter.getName(), parameter.getName().equals("t") ? TIMES[3] : OTHER_TIME));
+                    delete.executeUpdate();
+                    result = em.createQuery("SELECT e.id FROM DateTimeQueryEntity e ORDER BY e.id", Integer.class)
+                            .getResultList().toString();
+                } finally {
+                    em.getTransaction().rollback();
+                }
+            } catch (RuntimeException e) {
+                result = firstLines(e);
             }
+            if (!result.equals(expected.toString())) {
+                wrong.add(name + ", " + condition + ": expected " + expected + " to remain but was " + result);
+            }
+        }));
+        assertEquals("", String.join("\n", wrong));
+    }
+
+    /** A value inside another expression is converted like a single value, with each way to send it. */
+    @Test
+    public void testExtractWithNestedParameter() {
+        Map<String, String> forms = new LinkedHashMap<>();
+        forms.put(TIME + " = %s", "=");
+        forms.put("%s = " + TIME, "=");
+        forms.put(TIME + " <> %s", "<>");
+        forms.put(TIME + " > %s", ">");
+        forms.put(TIME + " <= %s", "<=");
+        forms.put(TIME + " IN (%s, :u)", "=");
+        forms.put(TIME + " NOT IN (%s, :u)", "<>");
+        forms.put("%s IN (" + TIME + ", :u)", "=");
+        forms.put(TIME + " BETWEEN %s AND :t", "=");
+        forms.put(TIME + " BETWEEN :t AND %s", "=");
+        forms.put(TIME + " NOT BETWEEN %s AND :t", "<>");
+        List<String> values = List.of("COALESCE(:t, :u)", "COALESCE(NULL, :t)", "COALESCE(:t, e.timeValue)",
+                "CASE WHEN e.id >= 0 THEN :t ELSE :u END", "CASE WHEN e.id < 0 THEN :u ELSE :t END",
+                "CASE e.id WHEN -1 THEN :u ELSE :t END", "CASE :t WHEN :t THEN :t ELSE :u END",
+                "NULLIF(:t, :u)", "COALESCE(NULLIF(:t, :u), :u)", "FUNCTION('IFNULL', :t, :u)");
+        List<String> wrong = new ArrayList<>();
+        factories().forEach((name, factory) -> {
+            for (boolean unbound : new boolean[] {false, true}) {
+                for (String value : values) {
+                    forms.forEach((form, relation) -> {
+                        for (int i = 0; i < TIMES.length; i++) {
+                            String condition = form.formatted(value);
+                            List<Integer> expected = expected(relation, i);
+                            String result;
+                            try (EntityManager em = factory.createEntityManager()) {
+                                TypedQuery<Integer> query = em.createQuery(
+                                        "SELECT e.id FROM DateTimeQueryEntity e WHERE " + condition + " ORDER BY e.id", Integer.class);
+                                query.setParameter("t", TIMES[i]);
+                                if (condition.contains(":u")) {
+                                    query.setParameter("u", OTHER_TIME);
+                                }
+                                if (unbound) {
+                                    query.setHint(QueryHints.BIND_PARAMETERS, HintValues.FALSE);
+                                }
+                                result = query.getResultList().toString();
+                            } catch (RuntimeException e) {
+                                result = firstLines(e);
+                            }
+                            if (!result.equals(expected.toString())) {
+                                wrong.add(name + (unbound ? ", hint, " : ", ") + condition + " with " + TIMES[i]
+                                        + ": expected " + expected + " but was " + result);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        assertEquals("", String.join("\n", wrong));
+    }
+
+    /** In native SQL, a condition inside CASE still compares whole seconds, like any other comparison with a column. */
+    @Test
+    public void testConditionInsideCaseWithNativeLiteral() {
+        try (EntityManager em = nativeEmf.createEntityManager()) {
+            assertEquals(List.of(2), em.createQuery("SELECT e.id FROM DateTimeQueryEntity e WHERE " + TIME
+                            + " = CASE WHEN e.datetimeValue = :dateTime THEN :t ELSE :u END ORDER BY e.id", Integer.class)
+                    .setParameter("dateTime", LocalDate.of(2022, 3, 9).atTime(TIMES[3]))
+                    .setParameter("t", TIMES[2]).setParameter("u", OTHER_TIME).getResultList());
         }
+    }
+
+    /** The values in the SELECT clause of a subquery have whole seconds in native SQL, so they are not converted. */
+    @Test
+    public void testNativeLiteralInsideSubquery() {
+        try (EntityManager em = nativeEmf.createEntityManager()) {
+            List<Integer> ids = em.createQuery("SELECT e.id FROM DateTimeQueryEntity e WHERE " + TIME
+                            + " IN ((SELECT COALESCE(:t, x.timeValue) FROM DateTimeQueryEntity x WHERE x.id = 0), :u)", Integer.class)
+                    .setParameter("t", TIMES[3]).setParameter("u", OTHER_TIME).getResultList();
+            DatabasePlatform platform = emf.unwrap(Session.class).getPlatform();
+            assertEquals(platform.isMariaDB() ? List.of(2) : List.of(), ids);
+        }
+    }
+
+    private Map<String, EntityManagerFactory> factories() {
+        return Map.of("bound", emf, "server prepared", serverPreparedEmf, "native", nativeEmf, "native and bound", nativeBoundEmf);
     }
 
     /** The other types that have a fraction, as a parameter and as a Criteria literal, with each way to send the value. */
@@ -158,10 +261,8 @@ public class TestExtractTimeComparison {
         LocalDateTime dateTime = LocalDateTime.of(LocalDate.of(2022, 3, 9), TIMES[3]);
         Calendar calendar = GregorianCalendar.from(dateTime.atZone(ZoneId.systemDefault()));
         List<String> wrong = new ArrayList<>();
-        Map<String, EntityManagerFactory> factories = Map.of("bound", emf, "server prepared", serverPreparedEmf,
-                "native", nativeEmf, "native and bound", nativeBoundEmf);
         for (Object value : List.of(TIMES[3], dateTime, Timestamp.valueOf(dateTime), Timestamp.valueOf(dateTime).toInstant(), calendar)) {
-            factories.forEach((name, factory) -> {
+            factories().forEach((name, factory) -> {
                 for (boolean unbound : new boolean[] {false, true}) {
                     for (boolean literal : new boolean[] {false, true}) {
                         String result;
@@ -235,11 +336,26 @@ public class TestExtractTimeComparison {
 
     @Test
     public void testExtractWithLiteral() {
+        Map<String, List<Integer>> forms = new LinkedHashMap<>();
+        forms.put(TIME + " = {t '14:30:25'}", List.of(2));
+        forms.put(TIME + " = {t '14:30:25.5'}", List.of(3));
+        forms.put(TIME + " = {ts '2022-03-09 14:30:25.5'}", List.of(3));
+        forms.put(TIME + " <> {t '14:30:25'}", List.of(0, 1, 3, 4));
+        forms.put(TIME + " > {t '14:30:25'}", List.of(3, 4));
+        forms.put("{t '14:30:25'} >= " + TIME, List.of(0, 1, 2));
+        forms.put(TIME + " BETWEEN {t '14:30:25'} AND {t '14:30:25.5'}", List.of(2, 3));
+        forms.put(TIME + " = COALESCE({t '14:30:25.5'}, e.timeValue)", List.of(3));
+        forms.put(TIME + " IN ({t '14:30:25'}, {t '00:00:00'})", List.of(0, 2));
+        forms.put(TIME + " NOT IN ({t '14:30:25'}, {t '00:00:00'})", List.of(1, 3, 4));
         List<String> wrong = new ArrayList<>();
-        check(wrong, TIME + " = {t '14:30:25'}", List.of(2), null, false);
-        check(wrong, TIME + " > {t '14:30:25'}", List.of(3, 4), null, false);
-        check(wrong, TIME + " IN ({t '14:30:25'}, {t '00:00:00'})", List.of(0, 2), null, false);
-        check(wrong, TIME + " NOT IN ({t '14:30:25'}, {t '00:00:00'})", List.of(1, 3, 4), null, false);
+        factories().forEach((name, factory) -> {
+            List<String> wrongHere = new ArrayList<>();
+            forms.forEach((condition, expected) -> {
+                check(factory, wrongHere, condition, expected, null, false);
+                check(factory, wrongHere, condition, expected, null, true);
+            });
+            wrongHere.forEach(message -> wrong.add(name + ", " + message));
+        });
         assertEquals("", String.join("\n", wrong));
     }
 
