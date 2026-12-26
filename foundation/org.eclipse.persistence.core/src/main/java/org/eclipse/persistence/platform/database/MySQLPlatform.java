@@ -68,6 +68,7 @@ import org.eclipse.persistence.internal.helper.Helper;
 import org.eclipse.persistence.internal.sessions.AbstractRecord;
 import org.eclipse.persistence.internal.sessions.AbstractSession;
 import org.eclipse.persistence.queries.DataReadQuery;
+import org.eclipse.persistence.queries.DatabaseQuery;
 import org.eclipse.persistence.queries.StoredProcedureCall;
 import org.eclipse.persistence.queries.ValueReadQuery;
 import org.eclipse.persistence.tools.schemaframework.FieldDefinition;
@@ -85,8 +86,14 @@ import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
@@ -237,14 +244,13 @@ public class MySQLPlatform extends DatabasePlatform {
 
     /**
      * Appends an MySQL specific Timestamp, if usesNativeSQL is true otherwise use the ODBC format.
-     * Native Format: 'YYYY-MM-DD HH:MM:SS', with up to 6 fraction digits if the server supports them.
+     * Native Format: 'YYYY-MM-DD HH:MM:SS'
      */
     @Override
     protected void appendTimestamp(java.sql.Timestamp timestamp, Writer writer) throws IOException {
         if (usesNativeSQL()) {
             writer.write("'");
             writer.write(Helper.printTimestampWithoutNanos(timestamp));
-            appendFraction(timestamp.getNanos() / 1000, writer);
             writer.write("'");
         } else {
             super.appendTimestamp(timestamp, writer);
@@ -253,23 +259,16 @@ public class MySQLPlatform extends DatabasePlatform {
 
     /**
      * Appends an MySQL specific Timestamp, if usesNativeSQL is true otherwise use the ODBC format.
-     * Native Format: 'YYYY-MM-DD HH:MM:SS', with up to 3 fraction digits if the server supports them.
+     * Native Format: 'YYYY-MM-DD HH:MM:SS'
      */
     @Override
     protected void appendCalendar(Calendar calendar, Writer writer) throws IOException {
         if (usesNativeSQL()) {
             writer.write("'");
             writer.write(Helper.printCalendarWithoutNanos(calendar));
-            appendFraction(calendar.get(Calendar.MILLISECOND) * 1000, writer);
             writer.write("'");
         } else {
             super.appendCalendar(calendar, writer);
-        }
-    }
-
-    private void appendFraction(int micros, Writer writer) throws IOException {
-        if (micros != 0 && supportsFractionalTime()) {
-            writer.write("." + Helper.buildZeroPrefixAndTruncTrailZeros(micros, 6));
         }
     }
 
@@ -683,6 +682,82 @@ public class MySQLPlatform extends DatabasePlatform {
     }
 
     /**
+     * A value that is converted to TIME(6). In native SQL, {@link #appendTimestamp} prints a date-time without its
+     * fraction, because it can be compared with a column of whole seconds. There is no such column here, so this
+     * parameter has the fraction. A bound value is not changed.
+     */
+    private static final class TimeParameter extends ParameterExpression {
+
+        private final ParameterExpression parameter;
+        private final Object constant;
+
+        private TimeParameter(ParameterExpression parameter) {
+            super(parameter.getField());
+            this.parameter = parameter;
+            this.constant = null;
+            setType(parameter.getType());
+            setCanBind(parameter.canBind());
+        }
+
+        private TimeParameter(Object constant, Boolean canBind) {
+            this.parameter = null;
+            this.constant = constant;
+            setCanBind(canBind);
+        }
+
+        @Override
+        public void printSQL(ExpressionSQLPrinter printer) {
+            if (this.parameter == null) {
+                printer.printParameter(this);
+            } else {
+                super.printSQL(printer);
+            }
+        }
+
+        @Override
+        public Object getValue(AbstractRecord translationRow, DatabaseQuery query, AbstractSession session) {
+            Object time = this.parameter == null ? this.constant : this.parameter.getValue(translationRow, query, session);
+            boolean bound = query == null || query.shouldIgnoreBindAllParameters()
+                    ? session.getPlatform().shouldBindAllParameters() : query.shouldBindAllParameters();
+            return bound && !Boolean.FALSE.equals(canBind()) ? time : withFraction(time);
+        }
+
+        @Override
+        public DatabaseField getNullValueField(AbstractRecord translationRow) {
+            return this.parameter.getNullValueField(translationRow);
+        }
+
+        private static Object withFraction(Object value) {
+            if (value instanceof Calendar calendar) {
+                return withFraction(Helper.printCalendarWithoutNanos(calendar), calendar.get(Calendar.MILLISECOND) * 1000);
+            }
+            Timestamp timestamp;
+            if (value instanceof Timestamp sqlTimestamp) {
+                timestamp = sqlTimestamp;
+            } else if (value instanceof LocalTime time) {
+                timestamp = Timestamp.valueOf(time.atDate(LocalDate.EPOCH));
+            } else if (value instanceof OffsetTime time) {
+                timestamp = Timestamp.valueOf(time.toLocalTime().atDate(LocalDate.EPOCH));
+            } else if (value instanceof LocalDateTime dateTime) {
+                timestamp = Timestamp.valueOf(dateTime);
+            } else if (value instanceof OffsetDateTime dateTime) {
+                timestamp = Timestamp.from(dateTime.toInstant());
+            } else if (value instanceof Instant instant) {
+                timestamp = Timestamp.from(instant);
+            } else if (value != null && value.getClass() == java.util.Date.class) {
+                timestamp = Helper.timestampFromDate((java.util.Date) value);
+            } else {
+                return value;
+            }
+            return withFraction(Helper.printTimestampWithoutNanos(timestamp), timestamp.getNanos() / 1000);
+        }
+
+        private static String withFraction(String seconds, int micros) {
+            return micros == 0 ? seconds : seconds + "." + Helper.buildZeroPrefixAndTruncTrailZeros(micros, 6);
+        }
+    }
+
+    /**
      * Comparison that converts values compared with {@code EXTRACT(TIME FROM <date-time>)} to TIME.
      * <p>
      * A LocalTime is sent as a string, with a date and without trailing zeros in the fraction. MySQL converts
@@ -737,7 +812,7 @@ public class MySQLPlatform extends DatabasePlatform {
 
         private static void printTimeCast(Expression value, ExpressionSQLPrinter printer) {
             printer.printString("CAST(");
-            value.printSQL(printer);
+            withFraction((Expression) operand(value), printer).printSQL(printer);
             printer.printString(timeType(printer));
         }
 
@@ -745,8 +820,14 @@ public class MySQLPlatform extends DatabasePlatform {
             return ((MySQLPlatform) printer.getPlatform()).supportsFractionalTime() ? " AS TIME(6))" : " AS TIME)";
         }
 
-        private static boolean isExtractTime(Object expression) {
+        // Criteria adds a type context to each operand
+        private static Object operand(Object expression) {
             return expression instanceof FunctionExpression function
+                    && function.getOperator() instanceof ExpressionTypeContextOperator ? function.getChildren().get(0) : expression;
+        }
+
+        private static boolean isExtractTime(Object expression) {
+            return operand(expression) instanceof FunctionExpression function
                     && function.getOperator().getSelector() == ExpressionOperator.Extract
                     && function.getChildren().size() == 2
                     && function.getChildren().get(1) instanceof LiteralExpression part
@@ -755,7 +836,8 @@ public class MySQLPlatform extends DatabasePlatform {
 
         // TIME(?) without a precision loses the fraction of a parameter in a MariaDB server-side prepared statement
         private static Expression asTime(Expression expression, ExpressionSQLPrinter printer) {
-            if (!expression.isValueExpression()) {
+            Expression value = (Expression) operand(expression);
+            if (!value.isValueExpression()) {
                 return expression;
             }
             ExpressionOperator cast = new ExpressionOperator();
@@ -763,7 +845,22 @@ public class MySQLPlatform extends DatabasePlatform {
             cast.printsAs(List.of("CAST(", timeType(printer)));
             cast.bePrefix();
             cast.setNodeClass(FunctionExpression.class);
-            return cast.expressionFor(expression);
+            return cast.expressionFor(withFraction(value, printer));
+        }
+
+        private static Expression withFraction(Expression value, ExpressionSQLPrinter printer) {
+            MySQLPlatform platform = (MySQLPlatform) printer.getPlatform();
+            if (platform.usesNativeSQL() && platform.supportsFractionalTime()) {
+                if (value instanceof ParameterExpression parameter && parameter.getField() != null) {
+                    return new TimeParameter(parameter);
+                }
+                if (value instanceof ConstantExpression constant && constant.getValue() != null) {
+                    Object time = constant.getLocalBase() == null ? constant.getValue()
+                            : constant.getLocalBase().getFieldValue(constant.getValue(), constant.getSession());
+                    return time == null ? value : new TimeParameter(time, constant.canBind());
+                }
+            }
+            return value;
         }
     }
 

@@ -24,6 +24,7 @@ import java.util.stream.Stream;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -87,6 +88,17 @@ public class TestLockTimeoutException {
     @Emf(name = "lockTimeoutTagged", createTables = DDLGen.DROP_CREATE, classes = {Tagged.class},
             properties = {@Property(name = "eclipselink.cache.shared.default", value = "false")})
     private EntityManagerFactory taggedEmf;
+
+    @Emf(name = "lockTimeoutBatchReads", createTables = DDLGen.DROP_CREATE, classes = {Shelf.class, Box.class, Item.class, Note.class},
+            properties = {@Property(name = "eclipselink.cache.shared.default", value = "false")})
+    private EntityManagerFactory shelfEmf;
+
+    @Emf(name = "lockTimeoutSerializable", createTables = DDLGen.NONE, classes = {Shelf.class, Box.class, Item.class, Note.class},
+            properties = {@Property(name = "eclipselink.cache.shared.default", value = "false"),
+                    @Property(name = "eclipselink.connection-pool.default.initial", value = "1"),
+                    @Property(name = "eclipselink.connection-pool.default.min", value = "1"),
+                    @Property(name = "eclipselink.connection-pool.default.max", value = "1")})
+    private EntityManagerFactory serializableEmf;
 
     private final int[] ids = new int[3];
 
@@ -284,6 +296,82 @@ public class TestLockTimeoutException {
         query.getResultList();
     }
 
+    /**
+     * With SERIALIZABLE isolation, the queries of the eager relationships lock rows too, also with the default lock scope.
+     * If such a query fails, the owner is only partly built, so the transaction can't go on. This includes the batch
+     * queries, which read a relationship for several owners.
+     */
+    @Test
+    public void testLockedRelationshipWithSerializable() {
+        try (EntityManager em = shelfEmf.createEntityManager()) {
+            em.getTransaction().begin();
+            em.createQuery("SELECT s FROM Shelf s", Shelf.class).getResultList().forEach(em::remove);
+            em.flush();
+            for (int id = 1; id <= 2; id++) {
+                Item item = new Item();
+                item.id = id;
+                em.persist(item);
+                Box box = new Box();
+                box.id = id;
+                box.items.add(item);
+                em.persist(box);
+                Shelf shelf = new Shelf();
+                shelf.id = id;
+                shelf.labels.add("label");
+                shelf.notes.add(new Note("note"));
+                shelf.prices.put("key", 1);
+                shelf.boxes.add(box);
+                shelf.mainBox = box;
+                em.persist(shelf);
+            }
+            em.getTransaction().commit();
+        }
+        List<String> wrong = new ArrayList<>();
+        for (String table : List.of("SHELF_LABEL", "SHELF_NOTE", "SHELF_PRICE", "SHELF_BOX", "SHELF_ITEM")) {
+            for (String type : List.of("none", "JOIN", "EXISTS", "IN")) {
+                String failure = readShelves(table, type);
+                if (failure != null) {
+                    wrong.add(table + " batch " + type + ": " + failure);
+                }
+            }
+        }
+        assertEquals("", String.join("\n", wrong));
+    }
+
+    private String readShelves(String table, String batchType) {
+        try (EntityManager holder = shelfEmf.createEntityManager(); EntityManager em = serializableEmf.createEntityManager()) {
+            // The pool has one connection, so the next transaction uses this session
+            em.getTransaction().begin();
+            em.createNativeQuery("SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE").executeUpdate();
+            em.createNativeQuery("SET SESSION innodb_lock_wait_timeout=1").executeUpdate();
+            em.getTransaction().commit();
+            holder.getTransaction().begin();
+            em.getTransaction().begin();
+            try {
+                holder.createNativeQuery("SELECT * FROM " + table + " FOR UPDATE").getResultList();
+                TypedQuery<Shelf> query = em.createQuery("SELECT s FROM Shelf s WHERE s.id > 0", Shelf.class)
+                        .setLockMode(LockModeType.PESSIMISTIC_WRITE);
+                if (!batchType.equals("none")) {
+                    query.setHint("eclipselink.batch.type", batchType);
+                    for (String path : List.of("labels", "notes", "prices", "boxes", "mainBox", "boxes.items")) {
+                        query.setHint("eclipselink.batch", "s." + path);
+                    }
+                }
+                String outcome = "no failure";
+                try {
+                    query.getResultList();
+                } catch (PersistenceException e) {
+                    outcome = e.getClass().getSimpleName();
+                }
+                boolean rollbackOnly = em.getTransaction().getRollbackOnly();
+                return rollbackOnly && outcome.equals("PessimisticLockException") ? null : outcome + ", rollback only: " + rollbackOnly;
+            } finally {
+                em.getTransaction().rollback();
+                holder.getTransaction().rollback();
+            }
+        }
+    }
+
     private void assertTransactionGoesOn(Integer timeout) {
         if (rollsBackTransaction(timeout)) {
             assertTransactionIsRolledBack(timeout);
@@ -384,6 +472,63 @@ public class TestLockTimeoutException {
             this.id = id;
             this.tags.add(tag);
         }
+    }
+
+    @Entity(name = "Item")
+    @Table(name = "SHELF_ITEM")
+    public static class Item {
+        @Id
+        private int id;
+    }
+
+    @Entity(name = "Box")
+    @Table(name = "SHELF_BOX")
+    public static class Box {
+        @Id
+        private int id;
+
+        @ManyToMany(fetch = FetchType.EAGER)
+        @JoinTable(name = "SHELF_BOX_ITEM")
+        private Set<Item> items = new HashSet<>();
+    }
+
+    @Embeddable
+    public static class Note {
+        private String text;
+
+        public Note() {
+        }
+
+        Note(String text) {
+            this.text = text;
+        }
+    }
+
+    @Entity(name = "Shelf")
+    @Table(name = "SHELF")
+    public static class Shelf {
+        @Id
+        private int id;
+
+        @ElementCollection(fetch = FetchType.EAGER)
+        @CollectionTable(name = "SHELF_LABEL")
+        private Set<String> labels = new HashSet<>();
+
+        @ElementCollection(fetch = FetchType.EAGER)
+        @CollectionTable(name = "SHELF_NOTE")
+        private List<Note> notes = new ArrayList<>();
+
+        @ElementCollection(fetch = FetchType.EAGER)
+        @CollectionTable(name = "SHELF_PRICE")
+        @MapKeyColumn(name = "PRICE_KEY")
+        private Map<String, Integer> prices = new HashMap<>();
+
+        @OneToMany(fetch = FetchType.EAGER)
+        @JoinColumn(name = "SHELF_ID")
+        private Set<Box> boxes = new HashSet<>();
+
+        @OneToOne
+        private Box mainBox;
     }
 
     @Entity(name = "LinkTarget")

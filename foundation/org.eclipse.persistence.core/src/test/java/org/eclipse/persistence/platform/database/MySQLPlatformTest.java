@@ -98,20 +98,13 @@ class MySQLPlatformTest {
         }
     }
 
+    /** A version column without a precision has whole seconds, and must be equal to the literal that was stored. */
     @Test
-    void nativeLiteralsKeepTheFraction() throws IOException {
-        assertEquals("'2026-01-02 14:30:25'", literal(true, 0));
-        assertEquals("'2026-01-02 14:30:25.5'", literal(true, 500_000_000));
-        assertEquals("'2026-01-02 14:30:25.000001'", literal(true, 1_000));
-        // the server has microseconds, so the rest is cut off
-        assertEquals("'2026-01-02 14:30:25.999999'", literal(true, 999_999_999));
-        assertEquals("'2026-01-02 14:30:25'", literal(true, 999));
-        // before MySQL 5.6.4
-        assertEquals("'2026-01-02 14:30:25'", literal(false, 500_000_000));
-
-        assertEquals("'2026-01-02 14:30:25'", calendarLiteral(true, 0));
-        assertEquals("'2026-01-02 14:30:25.05'", calendarLiteral(true, 50));
-        assertEquals("'2026-01-02 14:30:25'", calendarLiteral(false, 50));
+    void nativeLiteralsHaveWholeSeconds() throws IOException {
+        for (boolean fractional : new boolean[] {true, false}) {
+            assertEquals("'2026-01-02 14:30:25'", literal(fractional, 500_000_000));
+            assertEquals("'2026-01-02 14:30:25'", calendarLiteral(fractional, 50));
+        }
     }
 
     private static String literal(boolean fractional, int nanos) throws IOException {

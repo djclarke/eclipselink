@@ -12,10 +12,14 @@
 
 package org.eclipse.persistence.jpa.test.query;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.GregorianCalendar;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +79,11 @@ public class TestExtractTimeComparison {
                     @Property(name = "eclipselink.jdbc.bind-parameters", value = "false")})
     private EntityManagerFactory nativeEmf;
 
+    @Emf(name = "nativeBound", createTables = DDLGen.NONE, classes = {DateTimeQueryEntity.class},
+            properties = {@Property(name = "eclipselink.cache.shared.default", value = "false"),
+                    @Property(name = "eclipselink.jdbc.native-sql", value = "true")})
+    private EntityManagerFactory nativeBoundEmf;
+
     @Emf(name = "timeInDateTimeColumn", createTables = DDLGen.NONE, classes = {TimeInDateTimeColumn.class},
             properties = {@Property(name = "eclipselink.cache.shared.default", value = "false")})
     private EntityManagerFactory dateTimeColumnEmf;
@@ -129,26 +138,65 @@ public class TestExtractTimeComparison {
 
     /** Without the fraction, the DELETE would remove the row of the whole second. */
     @Test
-    public void testNativeLiteralsKeepFraction() {
-        LocalDateTime dateTime = LocalDateTime.of(LocalDate.of(2022, 3, 9), TIMES[1]);
+    public void testDeleteWithNativeLiteral() {
         try (EntityManager em = nativeEmf.createEntityManager()) {
             em.getTransaction().begin();
             try {
-                em.persist(new DateTimeQueryEntity(5, TIMES[1], dateTime.toLocalDate(), dateTime));
-                em.flush();
-                em.clear();
-                assertEquals(TIMES[1], em.find(DateTimeQueryEntity.class, 5).getTimeValue());
-                assertEquals(dateTime, em.find(DateTimeQueryEntity.class, 5).getDatetimeValue());
-                assertEquals(List.of(1, 5), em.createQuery("SELECT e.id FROM DateTimeQueryEntity e WHERE e.datetimeValue = :d ORDER BY e.id",
-                        Integer.class).setParameter("d", dateTime).getResultList());
                 assertEquals(1, em.createQuery("DELETE FROM DateTimeQueryEntity e WHERE " + TIME + " = :t")
                         .setParameter("t", TIMES[3]).executeUpdate());
-                assertEquals(List.of(0, 1, 2, 4, 5),
+                assertEquals(List.of(0, 1, 2, 4),
                         em.createQuery("SELECT e.id FROM DateTimeQueryEntity e ORDER BY e.id", Integer.class).getResultList());
             } finally {
                 em.getTransaction().rollback();
             }
         }
+    }
+
+    /** The other types that have a fraction, as a parameter and as a Criteria literal, with each way to send the value. */
+    @Test
+    public void testExtractWithOtherTypes() {
+        LocalDateTime dateTime = LocalDateTime.of(LocalDate.of(2022, 3, 9), TIMES[3]);
+        Calendar calendar = GregorianCalendar.from(dateTime.atZone(ZoneId.systemDefault()));
+        List<String> wrong = new ArrayList<>();
+        Map<String, EntityManagerFactory> factories = Map.of("bound", emf, "server prepared", serverPreparedEmf,
+                "native", nativeEmf, "native and bound", nativeBoundEmf);
+        for (Object value : List.of(TIMES[3], dateTime, Timestamp.valueOf(dateTime), Timestamp.valueOf(dateTime).toInstant(), calendar)) {
+            factories.forEach((name, factory) -> {
+                for (boolean unbound : new boolean[] {false, true}) {
+                    for (boolean literal : new boolean[] {false, true}) {
+                        String result;
+                        try (EntityManager em = factory.createEntityManager()) {
+                            result = idsWithTime(em, value, literal, unbound).toString();
+                        } catch (RuntimeException e) {
+                            result = e.toString().lines().findFirst().orElse("");
+                        }
+                        if (!result.equals("[3]")) {
+                            wrong.add(value.getClass().getSimpleName() + (literal ? " literal, " : " parameter, ") + name
+                                    + (unbound ? ", hint: " : ": ") + result);
+                        }
+                    }
+                }
+            });
+        }
+        assertEquals("", String.join("\n", wrong));
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static List<Integer> idsWithTime(EntityManager em, Object value, boolean literal, boolean unbound) {
+        CriteriaBuilder cb = em.getCriteriaBuilder();
+        CriteriaQuery<Integer> query = cb.createQuery(Integer.class);
+        Root<DateTimeQueryEntity> root = query.from(DateTimeQueryEntity.class);
+        Expression time = cb.extract(LocalDateTimeField.TIME, root.<LocalDateTime>get("datetimeValue"));
+        ParameterExpression parameter = cb.parameter(value.getClass(), "t");
+        query.select(root.get("id")).where(cb.equal(time, literal ? cb.literal(value) : parameter));
+        TypedQuery<Integer> typed = em.createQuery(query);
+        if (!literal) {
+            typed.setParameter("t", value);
+        }
+        if (unbound) {
+            typed.setHint(QueryHints.BIND_PARAMETERS, HintValues.FALSE);
+        }
+        return typed.getResultList();
     }
 
     private void assertComparisons(EntityManagerFactory factory, boolean unbound) {
