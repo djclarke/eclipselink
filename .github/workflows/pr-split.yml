@@ -45,8 +45,8 @@
 #     JDK 17: 5.0 is compiled for Java 17 (release 17), but it can't be built on JDK 17 (checkstyle 14 needs
 #     Java 21, and the Javadoc uses {@snippet}, which needs JDK 18). So the JDK 17 jobs build on JDK 21 and run
 #     the tests on JDK 17, as a user on JDK 17 would, and check that the tests really ran on JDK 17.
-#     JDK 25: its own full build, and the test jobs compiled and run on JDK 25 (master's are still allowed to
-#     fail, issue 3225).
+#     JDK 25: its own full build, and the test jobs compiled and run on JDK 25, required as on master
+#     (issue 3225). Every job name says which JDK it uses.
 
 name: PR check
 run-name: PR check (5.0) - ${{ github.event_name == 'pull_request' && format('PR {0} - {1}', github.event.pull_request.number, github.event.pull_request.title) || format('{0} @ {1}', inputs.repository || github.repository, inputs.ref || (inputs.repository && '5.0') || github.ref) }}
@@ -79,7 +79,7 @@ env:
 
 jobs:
   build:
-    name: Build
+    name: Build (JDK 21)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -166,10 +166,10 @@ jobs:
           for leg in legs:
               profiles = ','.join(filter(None, ['staging', 'test-lrg', 'mysql', leg.get('profiles')]))
               cmd = f"verify -pl {','.join(leg['pl'])}{' -amd' if leg.get('amd') else ''} -P{profiles}"
-              include.append({'leg': leg['leg'] + ' (MySQL)', 'mysql': True, 'cmd': cmd})
-          include.append({'leg': 'Remaining modules (MySQL)', 'mysql': True,
+              include.append({'leg': leg['leg'] + ' (MySQL, JDK 21)', 'mysql': True, 'cmd': cmd})
+          include.append({'leg': 'Remaining modules (MySQL, JDK 21)', 'mysql': True,
                           'cmd': 'verify -pl ' + ','.join(':' + a for a in rest) + ' -Pstaging,test-lrg,mysql'})
-          include.append({'leg': 'JPA JSE (Derby)', 'mysql': False,
+          include.append({'leg': 'JPA JSE (Derby, JDK 21)', 'mysql': False,
                           'cmd': 'verify -pl :org.eclipse.persistence.jpa.jse.test -Pstaging'})
           # JDK 17 and JDK 25, both required: every named MySQL job above, plus JPA JSE on Derby, runs again on
           # each. The database-only jobs (Remaining modules, PostgreSQL, H2) run on JDK 21 only.
@@ -203,7 +203,7 @@ jobs:
               for name, pl in [('Core LRG', ':org.eclipse.persistence.core.test'),
                                ('JPA test, JPA JSE', ':org.eclipse.persistence.jpa.test,:org.eclipse.persistence.jpa.jse.test'),
                                ('JPA testapps', ':org.eclipse.persistence.jpa.testapps -amd')]:
-                  include.append({'leg': f"{name} ({label}{', allowed to fail' if optional else ''})", 'mysql': False,
+                  include.append({'leg': f"{name} ({label}, JDK 21{', allowed to fail' if optional else ''})", 'mysql': False,
                                   'pgsql': profile == 'pgsql', 'db': label, 'allow_failure': optional,
                                   'cmd': f'-fae verify -pl {pl} -Pstaging,test-lrg,{profile}'})
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
@@ -308,7 +308,7 @@ jobs:
       - name: Collect test reports
         if: always()
         env:
-          LEG: ${{ strategy.job-index }}-${{ matrix.db || (matrix.mysql && 'MySQL' || 'Derby') }}${{ (matrix.jdk || matrix.test_jdk) && format(' JDK {0}', matrix.jdk || matrix.test_jdk) || '' }}
+          LEG: ${{ strategy.job-index }}-${{ matrix.db || (matrix.mysql && 'MySQL' || 'Derby') }}${{ format(' JDK {0}', matrix.jdk || matrix.test_jdk || 21) }}
         run: |
           mkdir -p reports
           find . -path ./reports -prune -o \( -path '*/target/surefire-reports/TEST-*.xml' -o -path '*/target/failsafe-reports/TEST-*.xml' \) -print \
