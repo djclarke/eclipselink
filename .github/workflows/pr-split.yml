@@ -36,7 +36,7 @@
 #   - extra: jpa.test.jse also runs on Derby (the continuous master build's database);
 #   - extra: the Core and JPA tests also run on PostgreSQL and on H2;
 #   - JDK: everything runs on JDK 21. JDK 25 gets its own full build and two test jobs (Core LRG on MySQL,
-#     JPA JSE on Derby). All three are required (issue 3225).
+#     JPA JSE on Derby). All three are required (issue 3225). Every job name says which JDK it uses.
 
 name: PR check
 run-name: PR check - ${{ github.event_name == 'pull_request' && format('PR {0} - {1}', github.event.pull_request.number, github.event.pull_request.title) || format('{0} @ {1}', inputs.repository || github.repository, inputs.ref || (inputs.repository && 'master') || github.ref) }}
@@ -68,7 +68,7 @@ env:
 
 jobs:
   build:
-    name: Build
+    name: Build (JDK 21)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -150,10 +150,10 @@ jobs:
           for leg in legs:
               profiles = ','.join(filter(None, ['staging', 'test-lrg', 'mysql', leg.get('profiles')]))
               cmd = f"verify -pl {','.join(leg['pl'])}{' -amd' if leg.get('amd') else ''} -P{profiles}"
-              include.append({'leg': leg['leg'] + ' (MySQL)', 'mysql': True, 'cmd': cmd})
-          include.append({'leg': 'Remaining modules (MySQL)', 'mysql': True,
+              include.append({'leg': leg['leg'] + ' (MySQL, JDK 21)', 'mysql': True, 'cmd': cmd})
+          include.append({'leg': 'Remaining modules (MySQL, JDK 21)', 'mysql': True,
                           'cmd': 'verify -pl ' + ','.join(':' + a for a in rest) + ' -Pstaging,test-lrg,mysql'})
-          include.append({'leg': 'JPA JSE (Derby)', 'mysql': False,
+          include.append({'leg': 'JPA JSE (Derby, JDK 21)', 'mysql': False,
                           'cmd': 'verify -pl :org.eclipse.persistence.jpa.jse.test -Pstaging'})
           # JDK 25 (required): the tested module is compiled and run on JDK 25, against the
           # JDK 21 build of the rest. The "Build (JDK 25)" job compiles the whole reactor on JDK 25.
@@ -170,7 +170,7 @@ jobs:
               for name, pl in [('Core LRG', ':org.eclipse.persistence.core.test'),
                                ('JPA test, JPA JSE', ':org.eclipse.persistence.jpa.test,:org.eclipse.persistence.jpa.jse.test'),
                                ('JPA testapps', ':org.eclipse.persistence.jpa.testapps -amd')]:
-                  include.append({'leg': f"{name} ({label}{', allowed to fail' if optional else ''})", 'mysql': False,
+                  include.append({'leg': f"{name} ({label}, JDK 21{', allowed to fail' if optional else ''})", 'mysql': False,
                                   'pgsql': profile == 'pgsql', 'db': label, 'allow_failure': optional,
                                   'cmd': f'-fae verify -pl {pl} -Pstaging,test-lrg,{profile}'
                                          + (' -Dtest.db.per-module=true' if profile == 'pgsql' else '')})
@@ -254,7 +254,7 @@ jobs:
       - name: Collect test reports
         if: always()
         env:
-          LEG: ${{ strategy.job-index }}-${{ matrix.db || (matrix.mysql && 'MySQL' || 'Derby') }}${{ matrix.jdk && format(' JDK {0}', matrix.jdk) || '' }}
+          LEG: ${{ strategy.job-index }}-${{ matrix.db || (matrix.mysql && 'MySQL' || 'Derby') }}${{ format(' JDK {0}', matrix.jdk || 21) }}
         run: |
           mkdir -p reports
           find . -path ./reports -prune -o \( -path '*/target/surefire-reports/TEST-*.xml' -o -path '*/target/failsafe-reports/TEST-*.xml' \) -print \
