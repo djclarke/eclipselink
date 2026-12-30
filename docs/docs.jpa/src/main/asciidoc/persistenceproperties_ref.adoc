@@ -3982,6 +3982,13 @@ also delete the referring rows. If the database refuses the `DELETE` too,
 the table keeps its rows and no exception is thrown.
 * On MySQL and MariaDB, tables mapped with a schema (catalog) or a
 delimited name are currently skipped and keep their rows.
+* The history tables of history policies (`HistoryPolicy`), those of
+entities and those of many-to-many and element collection mappings, are
+emptied too, before the tables they mirror, since their versions
+describe rows that are gone. A history table that does not exist is
+skipped, and one that an entity also maps is emptied once. As for
+mapped tables, on MySQL, MariaDB and Oracle a history table named with
+a schema or a delimited name is currently skipped and keeps its rows.
 * The SQL load script (`jakarta.persistence.sql-load-script-source`), if
 one is specified, runs after the tables are emptied.
 
