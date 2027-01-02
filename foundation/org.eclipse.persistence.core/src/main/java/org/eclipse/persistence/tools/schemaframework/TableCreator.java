@@ -25,6 +25,9 @@
 //     12/29/2026: Doug Clarke
 //       - #3495: document the class and its operations, replacing the removed user guide page
 //         (with Claude Code (Anthropic) AI assistance)
+//     12/30/2026: Doug Clarke
+//       - #3497: truncate also empties the history tables of the history policies
+//         (with Claude Code (Anthropic) AI assistance)
 package org.eclipse.persistence.tools.schemaframework;
 
 import java.io.IOException;
@@ -35,18 +38,26 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import org.eclipse.persistence.descriptors.ClassDescriptor;
 import org.eclipse.persistence.exceptions.DatabaseException;
 import org.eclipse.persistence.exceptions.ValidationException;
+import org.eclipse.persistence.history.HistoryPolicy;
+import org.eclipse.persistence.internal.databaseaccess.DatasourcePlatform;
 import org.eclipse.persistence.internal.helper.DatabaseField;
+import org.eclipse.persistence.internal.helper.DatabaseTable;
 import org.eclipse.persistence.internal.sessions.AbstractRecord;
 import org.eclipse.persistence.internal.sessions.AbstractSession;
 import org.eclipse.persistence.logging.SessionLog;
+import org.eclipse.persistence.mappings.DatabaseMapping;
+import org.eclipse.persistence.mappings.DirectCollectionMapping;
+import org.eclipse.persistence.mappings.ManyToManyMapping;
 import org.eclipse.persistence.platform.database.DatabasePlatform;
 import org.eclipse.persistence.queries.SQLCall;
 import org.eclipse.persistence.sequencing.Sequence;
@@ -543,6 +554,21 @@ public class TableCreator {
         Set<SequenceDefinition> sequences = schemaManager.buildSequenceDefinitionsInUse();
         List<TableDefinition> tables = tableCreator.getTableDefinitions();
         dropConstraints(session, schemaManager, false);
+        // The versions in the history tables describe rows that are about to be gone: an AS OF read would still
+        // find them, and a row inserted again with the same key would have two open versions. So the history
+        // tables are emptied as well. They go first, so that a foreign key a history table may have to the table
+        // it mirrors, which the persistence unit does not map and so is not dropped above, holds no rows.
+        Set<String> mappedTableNames = new HashSet<>();
+        for (TableDefinition table : tables) {
+            mappedTableNames.add(table.getFullName());
+        }
+        for (TableDefinition historyTable : historyTableDefinitions(session)) {
+            // A history table that is also mapped, for example by an entity that reads the versions, is
+            // emptied below like any mapped table, and a history table that does not exist is skipped.
+            if (!mappedTableNames.contains(historyTable.getFullName()) && schemaManager.checkTableExists(historyTable)) {
+                truncateTable(session, schemaManager, historyTable);
+            }
+        }
         for (TableDefinition table : tables) {
             // Skip tables that are not on the database. Emptying a table that does not exist is
             // a no-op, but attempting it costs two failed statements - the TRUNCATE and then the
@@ -551,34 +577,82 @@ public class TableCreator {
             // probe itself and restores the previous setting afterwards.
             if (!isSequenceTable(table, sequenceTableName) && !schemaManager.mayBeSequenceTable(table, sequences)
                     && schemaManager.checkTableExists(table)) {
-                try {
-                    Writer stmtWriter = new StringWriter();
-                    session.getPlatform().writeTruncateTable(stmtWriter, ((AbstractSession) session), table);
-                    schemaManager.executeGuarded(schemaManager.refusedTruncateEndsTransaction()
-                            ? "DELETE FROM " + table.getFullName() : stmtWriter.toString());
-                } catch (DatabaseException ex) {
-                    // Many databases refuse TRUNCATE TABLE on a table whose primary key is
-                    // referenced by a foreign key (Derby XCL48, Oracle ORA-02266, SQL Server
-                    // 4712), regardless of whether the referencing table holds any rows. The
-                    // constraints dropped above are only the ones this persistence unit maps,
-                    // so a reference from any other table in the schema makes TRUNCATE
-                    // permanently unusable. DELETE has no such restriction and empties the
-                    // table just the same, so fall back to it before giving up. Each statement is
-                    // guarded, so that a refused TRUNCATE does not abort a caller's transaction.
-                    try {
-                        schemaManager.executeGuarded("DELETE FROM " + table.getFullName());
-                    } catch (DatabaseException deleteEx) {
-                        if (!shouldIgnoreDatabaseException()) {
-                            throw deleteEx;
-                        }
-                    }
-                // stmtWriter is StringWriter so this is not expected to happen
-                } catch (IOException ex) {
-                    throw ValidationException.tablesTruncationFailed(ex);
-                }
+                truncateTable(session, schemaManager, table);
             }
         }
         createConstraints(tables, session, schemaManager, false);
+    }
+
+    /**
+     * Empty a table with TRUNCATE TABLE, or with DELETE where TRUNCATE is refused.
+     */
+    private void truncateTable(DatabaseSession session, SchemaManager schemaManager, TableDefinition table) {
+        try {
+            Writer stmtWriter = new StringWriter();
+            session.getPlatform().writeTruncateTable(stmtWriter, ((AbstractSession) session), table);
+            schemaManager.executeGuarded(schemaManager.refusedTruncateEndsTransaction()
+                    ? "DELETE FROM " + table.getFullName() : stmtWriter.toString());
+        } catch (DatabaseException ex) {
+            // Many databases refuse TRUNCATE TABLE on a table whose primary key is
+            // referenced by a foreign key (Derby XCL48, Oracle ORA-02266, SQL Server
+            // 4712), regardless of whether the referencing table holds any rows. The
+            // constraints dropped above are only the ones this persistence unit maps,
+            // so a reference from any other table in the schema makes TRUNCATE
+            // permanently unusable. DELETE has no such restriction and empties the
+            // table just the same, so fall back to it before giving up. Each statement is
+            // guarded, so that a refused TRUNCATE does not abort a caller's transaction.
+            try {
+                schemaManager.executeGuarded("DELETE FROM " + table.getFullName());
+            } catch (DatabaseException deleteEx) {
+                if (!shouldIgnoreDatabaseException()) {
+                    throw deleteEx;
+                }
+            }
+        // stmtWriter is StringWriter so this is not expected to happen
+        } catch (IOException ex) {
+            throw ValidationException.tablesTruncationFailed(ex);
+        }
+    }
+
+    /**
+     * The history tables of the session's history policies, those of its descriptors and of their
+     * many-to-many and direct collection mappings, each once. Each is named like a mapped table, its
+     * schema and name delimited where the history policy delimits them, so that its full name is the
+     * one the history policy writes to.
+     */
+    static List<TableDefinition> historyTableDefinitions(DatabaseSession session) {
+        DatasourcePlatform platform = (DatasourcePlatform) session.getDatasourcePlatform();
+        Map<String, TableDefinition> definitions = new LinkedHashMap<>();
+        for (ClassDescriptor descriptor : session.getDescriptors().values()) {
+            addHistoryTables(descriptor.getHistoryPolicy(), platform, definitions);
+            for (DatabaseMapping mapping : descriptor.getMappings()) {
+                if (mapping.isManyToManyMapping()) {
+                    addHistoryTables(((ManyToManyMapping) mapping).getHistoryPolicy(), platform, definitions);
+                } else if (mapping.isDirectCollectionMapping()) {
+                    addHistoryTables(((DirectCollectionMapping) mapping).getHistoryPolicy(), platform, definitions);
+                }
+            }
+        }
+        return new ArrayList<>(definitions.values());
+    }
+
+    private static void addHistoryTables(HistoryPolicy policy, DatasourcePlatform platform, Map<String, TableDefinition> definitions) {
+        if (policy == null) {
+            return;
+        }
+        for (DatabaseTable historicalTable : policy.getHistoricalTables()) {
+            String qualifiedName = historicalTable.getQualifiedNameDelimited(platform);
+            if (qualifiedName == null || qualifiedName.isEmpty()) {
+                continue;
+            }
+            DatabaseTable table = new DatabaseTable();
+            table.setPossiblyQualifiedName(qualifiedName, platform.getStartDelimiter(), platform.getEndDelimiter());
+            TableDefinition definition = new TableDefinition();
+            definition.setTable(table);
+            definition.setName(table.getNameDelimited(platform));
+            definition.setQualifier(table.getTableQualifierDelimited(platform));
+            definitions.putIfAbsent(definition.getFullName(), definition);
+        }
     }
 
     /**

@@ -49,6 +49,9 @@
 //     12/29/2026: Doug Clarke
 //       - #3495: document the class and its public methods, replacing the removed user guide page
 //         (with Claude Code (Anthropic) AI assistance)
+//     12/30/2026: Doug Clarke
+//       - #3497: document that truncate also empties the history tables
+//         (with Claude Code (Anthropic) AI assistance)
 package org.eclipse.persistence.tools.schemaframework;
 
 import java.io.FileWriter;
@@ -114,7 +117,8 @@ import org.eclipse.persistence.transaction.AbstractTransactionController;
  * created if missing. For existing counters, see "Sequence tables" below.
  * <li>{@link #extendDefaultTables(boolean)} creates missing tables and adds missing columns to existing ones.
  * Columns are never removed or changed.
- * <li>{@link #truncateDefaultTables(boolean)} empties the tables, and keeps the tables and sequence counters.
+ * <li>{@link #truncateDefaultTables(boolean)} empties the tables, including the history tables of history
+ * policies, and keeps the tables and sequence counters.
  * <li>{@link #validateDefaultTables(Consumer, boolean, boolean)} compares the tables with the database.
  * </ul>
  * The {@code generateFKConstraints} parameter says whether foreign key constraints are generated from the
@@ -2159,6 +2163,10 @@ public class SchemaManager {
      * <p>
      * This always runs on the database. Call it on a schema manager without a DDL writer or file: with one, the
      * constraint statements go to the writer while the tables are emptied on the database.
+     * <p>
+     * The history tables of the {@link org.eclipse.persistence.history.HistoryPolicy history policies} of the
+     * descriptors and of their many-to-many and direct collection mappings are emptied too, before the tables they
+     * mirror, since their versions describe rows that are gone. A history table that does not exist is skipped.
      *
      * @param generateFKConstraints attempt to create fk constraints when {@code true}
      */
