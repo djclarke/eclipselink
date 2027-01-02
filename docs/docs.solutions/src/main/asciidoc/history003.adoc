@@ -110,13 +110,20 @@ the row ends after the transaction's time, one indexed `SELECT` for
 each entity row inserted, each join or collection table row added, and
 each update of a row that has no open version. For an ordered
 collection of basic values (`@OrderColumn`) it also reads whether the
-value that held the same position ended after that time. A row that the
-same transaction removed, or a row of a source object whose rows the
-same transaction removed together, is not read again, as the new
-version starts exactly where the one it ended stops. With a history column that
-rounds the time up to a coarser step than the clock gives, a removal
-by another transaction less than one step earlier can be refused
-although it came first; the retry succeeds.
+value that held the same position ended after that time. A row whose
+open version the same transaction ended is not read again, as the new
+version starts exactly where the one it ended stops; this holds also
+where a history column rounds the time up to a coarser step than the
+clock gives. Only a version that the transaction itself ended counts:
+if the delete found no open version because another transaction had
+already ended it, the row is read as usual. When the transaction
+removes all the rows of a source object together, for example when it
+deletes the object or replaces an ordered collection, EclipseLink first
+reads which of them have an open version, one indexed `SELECT` for the
+source object, and only those count as ended by the transaction. With a
+history column that rounds the time up, a removal by another
+transaction less than one step earlier can be refused although it came
+first; the retry succeeds.
 
 On MySQL and MariaDB with `REPEATABLE READ` isolation, the default, a
 transaction reads the data as it was at its first read, so this check,

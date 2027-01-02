@@ -16,9 +16,13 @@
 //     12/30/2026-6.0 Doug Clarke
 //       - #3454: closed join and collection rows tracked per owner
 //       - bulk queries write history (#3596)
+//     01/02/2027-6.0 Doug Clarke
+//       - #3454: only rows this transaction ended are recorded as closed
 // Generated with the assistance of Claude Code (Anthropic)
 package org.eclipse.persistence.internal.history;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -49,20 +53,17 @@ public class HistoryTransaction {
     /** Join and collection table rows (history table and the row's values) that this transaction inserted. */
     private Set<MappingRowKey> startedMappingRows;
 
-    /** Rows of history tables whose open version this transaction ended. */
+    /**
+     * Rows of history tables whose open version this transaction ended, or whose missing version it inserted
+     * ending at its time. A row another transaction had already ended is not one of them.
+     */
     private Set<VersionKey> closedVersions;
 
-    /** Rows of join and collection history tables whose open version this transaction ended. */
-    private Set<MappingRowKey> closedMappingRows;
-
     /**
-     * Owners (history table and the source key values) of join and collection table rows whose open versions
-     * this transaction ended without naming them, with a delete of all the rows of a source object.
+     * Rows, and positions of ordered collections, of join and collection history tables whose open version
+     * this transaction ended, or whose missing version it inserted ending at its time.
      */
-    private Set<MappingRowKey> closedMappingOwners;
-
-    /** History tables in which this transaction ended open versions of rows it does not name. */
-    private Set<String> closedTables;
+    private Set<MappingRowKey> closedMappingRows;
 
     /** History tables whose source tables a bulk update of this transaction changed. */
     private Set<String> bulkUpdatedTables;
@@ -155,8 +156,8 @@ public class HistoryTransaction {
     }
 
     /**
-     * Record that this transaction ended, or tried to end, the open version of the row with this primary key
-     * in this history table, for example by deleting the row.
+     * Record that this transaction ended the open version of the row with this primary key in this history
+     * table, or inserted the version the row was missing, ending at the transaction's time.
      */
     public void addClosedVersion(String historyTable, Object primaryKey) {
         if (closedVersions == null) {
@@ -166,69 +167,50 @@ public class HistoryTransaction {
     }
 
     /**
-     * Return true if this transaction ended the open version of this row in this history table,
-     * or ended open versions in the whole table.
+     * Return true if this transaction ended the open version of this row in this history table.
+     * A version of the row that ends after the transaction's time is then this transaction's own,
+     * held by a column with less precision than the clock gives.
      */
     public boolean isClosedVersion(String historyTable, Object primaryKey) {
-        return isClosedTable(historyTable)
-                || ((closedVersions != null) && closedVersions.contains(new VersionKey(historyTable, primaryKey)));
+        return (closedVersions != null) && closedVersions.contains(new VersionKey(historyTable, primaryKey));
     }
 
     /**
-     * Record that this transaction ended the open version of this row, given by the values that identify it,
-     * in this join or collection history table.
+     * Record that this transaction ended the open version of this row, or of this position of an ordered
+     * collection, given by the values that identify it, in this join or collection history table.
      */
     public void addClosedMappingRow(String historyTable, List<Object> values) {
         if (closedMappingRows == null) {
             closedMappingRows = new HashSet<>();
         }
-        closedMappingRows.add(new MappingRowKey(historyTable, values));
+        closedMappingRows.add(new MappingRowKey(historyTable, normalize(values)));
     }
 
     /**
-     * Return true if this transaction ended the open version of this row in this join or collection
-     * history table, given by the values that identify it, or ended the open versions of all the rows of
-     * its owner, given by the first {@code ownerSize} of those values, or of rows it cannot name in that table.
+     * Return true if this transaction ended the open version of this row, or of this position of an ordered
+     * collection, in this join or collection history table, given by the values that identify it.
      */
-    public boolean isClosedMappingRow(String historyTable, List<Object> values, int ownerSize) {
-        return isClosedTable(historyTable)
-                || ((closedMappingRows != null) && closedMappingRows.contains(new MappingRowKey(historyTable, values)))
-                || isClosedMappingOwner(historyTable, values.subList(0, ownerSize));
+    public boolean isClosedMappingRow(String historyTable, List<Object> values) {
+        return (closedMappingRows != null) && closedMappingRows.contains(new MappingRowKey(historyTable, normalize(values)));
     }
 
     /**
-     * Record that this transaction ended the open versions of all the rows of one owner, given by its
-     * source key values, in this join or collection history table.
+     * Return the values with each number as a BigDecimal without trailing zeros, so that a key the statement
+     * arguments hold and the same key read from the database, which can give another number type, are equal.
      */
-    public void addClosedMappingOwner(String historyTable, List<Object> ownerValues) {
-        if (closedMappingOwners == null) {
-            closedMappingOwners = new HashSet<>();
+    private static List<Object> normalize(List<Object> values) {
+        List<Object> normalized = new ArrayList<>(values.size());
+        for (Object value : values) {
+            if (value instanceof BigDecimal decimal) {
+                normalized.add(decimal.stripTrailingZeros());
+            } else if ((value instanceof Long) || (value instanceof Integer) || (value instanceof Short)
+                    || (value instanceof Byte) || (value instanceof BigInteger)) {
+                normalized.add(new BigDecimal(value.toString()).stripTrailingZeros());
+            } else {
+                normalized.add(value);
+            }
         }
-        closedMappingOwners.add(new MappingRowKey(historyTable, new ArrayList<>(ownerValues)));
-    }
-
-    /**
-     * Return true if this transaction ended the open versions of all the rows of this owner, given by its
-     * source key values, in this join or collection history table.
-     */
-    public boolean isClosedMappingOwner(String historyTable, List<Object> ownerValues) {
-        return (closedMappingOwners != null)
-                && closedMappingOwners.contains(new MappingRowKey(historyTable, new ArrayList<>(ownerValues)));
-    }
-
-    /**
-     * Record that this transaction ended open versions of rows of this history table that it does not
-     * name one by one, for example with a delete of all rows of a source object.
-     */
-    public void addClosedTable(String historyTable) {
-        if (closedTables == null) {
-            closedTables = new HashSet<>();
-        }
-        closedTables.add(historyTable);
-    }
-
-    private boolean isClosedTable(String historyTable) {
-        return (closedTables != null) && closedTables.contains(historyTable);
+        return normalized;
     }
 
     /**
